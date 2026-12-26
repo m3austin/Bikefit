@@ -1,10 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+  deleteAnalysis,
   eraseAll,
+  hasAnyData,
   latestAnalysis,
   listAnalyses,
+  mergeData,
+  replaceData,
+  restoreAnalysis,
   saveAnalysis,
+  updateAnalysis,
   type SavedMetric,
 } from "@/lib/db";
 
@@ -101,5 +107,51 @@ describe("saved analyses", () => {
     await saveAnalysis({ sport: "golf", variant: "swing", overall: 7, metrics: [] });
     await eraseAll();
     expect(await latestAnalysis("golf", "swing")).toBeUndefined();
+  });
+});
+
+describe("golfer's details and rough reads", () => {
+  const row = { sport: "golf", variant: "swing-dtl", overall: 7, metrics: [] };
+
+  it("keeps the typed details and date when a clip is corrected", async () => {
+    const mine = await saveAnalysis(row);
+    await updateAnalysis(mine.id, { club: "7 iron", note: "windy", launch: { carryYd: 150 } });
+    await tick();
+    const again = await saveAnalysis({ ...row, overall: 8, rough: true }, mine.id);
+    expect(again).toMatchObject({
+      overall: 8,
+      rough: true,
+      club: "7 iron",
+      note: "windy",
+      launch: { carryYd: 150 },
+      createdAt: mine.createdAt,
+    });
+  });
+
+  it("never compares against a rough read", async () => {
+    const good = await saveAnalysis(row);
+    await tick();
+    await saveAnalysis({ ...row, rough: true });
+    expect((await latestAnalysis("golf", "swing-dtl"))?.id).toBe(good.id);
+  });
+
+  it("deletes and restores a row whole", async () => {
+    const mine = await saveAnalysis({ ...row, club: "driver" });
+    await deleteAnalysis(mine.id);
+    expect(await listAnalyses("golf")).toEqual([]);
+    await restoreAnalysis(mine);
+    expect(await listAnalyses("golf")).toEqual([mine]);
+  });
+
+  it("replace keeps history unless the backup brings its own", async () => {
+    await saveAnalysis(row);
+    expect(await hasAnyData()).toBe(true);
+    await replaceData({ fits: [], analyses: [] });
+    expect(await listAnalyses()).toHaveLength(1);
+    const other = { ...row, id: "imported", createdAt: 5 };
+    await mergeData({ fits: [], analyses: [other] });
+    expect(await listAnalyses()).toHaveLength(2);
+    await replaceData({ fits: [], analyses: [other] });
+    expect(await listAnalyses()).toEqual([other]);
   });
 });

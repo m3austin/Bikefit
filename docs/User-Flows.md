@@ -308,23 +308,34 @@ Rules: torque discipline is absolute: the app teaches riders to find the printed
 ## Flow 14: Golf swing video (GolfFit)
 
 Either camera view works alone; each has its own slot and its own marks. The
-video never leaves the device.
+golfer says which view a clip is by where they add it. The video never leaves
+the device.
 
 ```mermaid
 flowchart TD
-    A[Choose a swing clip] --> B{Pose tracker loads?}
+    A[Choose a clip under the view it was filmed from] --> B{Pose tracker loads?}
     B -- No --> B1[Inline error with Try again]
     B1 --> B
-    B -- Yes --> C[Analyze this swing]
-    C --> D{Takeaway, top and impact found?}
+    B -- Yes --> C[Analysis starts by itself, Cancel any time]
+    C --> C1{Longer than 8 s?}
+    C1 -- Yes --> C2[Quick pass finds the swing, only that part is read in full]
+    C2 -->|Not found, or no swing in it| C3[Read the whole clip]
+    C1 -- No --> C3
+    C2 --> D
+    C3 --> D{Takeaway, top and impact found?}
     D -- No, but a body was read --> E[Say why, offer the mark editor]
     D -- No body read --> E1[Say why, suggest refilming]
     E --> F[Golfer steps through frames and sets all three]
     F --> G{In order?}
     G -- No --> G1[Say which mark to move first, keep the old marks]
     G1 --> F
-    G -- Yes --> H[Scores, key moments, jump buttons]
-    D -- Yes --> H
+    G -- Yes --> H[Results above the videos: score, tip, club path, readings]
+    D -- Yes --> H1[Page and focus move to the results]
+    H1 --> H
+    H --> Q{Looks filmed from the other side?}
+    Q -- Yes --> Q1[Ask. No tip and nothing saved until answered]
+    Q1 -->|Read it as the other view| B
+    Q1 -->|It is this view| H
     H --> I[Second look at the three frames, tip held back]
     I --> J{Second look finishes?}
     J -- No --> J1[Note: single pass only. Tip stays]
@@ -342,8 +353,56 @@ flowchart TD
   has a whole swing around it. If none does, the message suggests trimming.
 - Key moment pictures are zoomed to the golfer, with one crop for the whole set.
 - Scores always stay visible. A failed check withholds the tip, never the numbers.
-- Moving a mark replaces that clip's saved result instead of adding another.
-- Time at the top, torso tilt and hip shift are shown without a score.
+- Moving a mark, analyzing the same clip again or adding the other view updates
+  that swing's saved result instead of adding another.
+- Adding the other view updates the swing already saved. Removing a view, or
+  analyzing it again, never takes its numbers out of that saved swing. A
+  different clip starts a new one. Nothing is saved while the question about the
+  view is open.
+- Time at the top, torso tilt, hip shift and hips toward the ball are shown
+  without a score.
+- A mark set outside the part that was read is refused, with advice to trim.
+- The app guesses how much slower than life a clip plays and the golfer can
+  change it. Slow motion leaves tempo out of the score and the tips.
+
+### Compare with another swing (optional, one per view)
+
+```mermaid
+flowchart TD
+    A[Compare with another swing] --> B[Choose a second clip of the same view]
+    B --> C[Read the same way, with its own marks]
+    C --> D{Swing found?}
+    D -- No --> D1[Say why, offer the mark editor or another clip]
+    D1 --> C
+    D -- Yes --> E[Both side by side, matched at takeaway, top and impact]
+    E --> F[One slider, Play, step and jump buttons move both]
+    E --> G[Table of both sets of numbers, no verdicts]
+    A -->|Close| H[Second clip dropped, nothing saved]
+```
+
+### Your swings (/golf/progress)
+
+```mermaid
+flowchart TD
+    A[Your swings] --> B{Storage opens?}
+    B -- No --> B1[Say so, Try again]
+    B1 --> B
+    B -- Yes --> C{Any saved?}
+    C -- No --> C1[Link to the swing video page]
+    C -- Yes --> D[Trends per number, then every swing, newest first]
+    D -->|Filter by view| D
+    D --> E[Edit club, note and launch monitor numbers]
+    E --> F{Numbers readable?}
+    F -- No --> F1[Say which field, keep the text]
+    F1 --> E
+    F -- Yes --> D
+    D -->|Delete, confirm, Undo| D
+```
+
+- Down the line, face on and both together are followed separately.
+- A rough read is labelled, and left out of trends and "Since last time".
+- Launch monitor numbers are the golfer's own, never measured or scored here.
+- Backups carry the history. Restoring one without it keeps what is there.
 
 ### Trace my club (optional, one panel per view)
 
@@ -382,5 +441,9 @@ flowchart TD
 - Touch shows a magnifier above the finger; the point lands on lift, and
   lifting outside the picture places nothing. A keyboard
   moves a crosshair with the arrow keys and places with Enter or Space.
+- Down the line, the panel says whether the club came down nearer the ball than
+  it went up, from solid points only and with no score. When a guess is in the
+  way, it offers to jump to the frame where one more tap would help.
+- Slow-motion clips are read at up to 240 real frames a second on the way down.
 - No degrees, speed or clubface: one camera cannot measure them, and the panel says so.
 - The impact mark never moves by itself.

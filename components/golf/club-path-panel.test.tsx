@@ -6,6 +6,8 @@ import { ClubPathPanel } from "@/components/golf/club-path-panel";
 import type { SwingViewResult } from "@/components/golf/golf-results";
 import type { ClubCapture, ClubFramesState } from "@/components/golf/use-club-frames";
 import { ToastProvider } from "@/components/toast-provider";
+import type { Point2 } from "@/lib/kernel/geometry";
+import { LANDMARK } from "@/lib/pose-model";
 
 const hook = vi.hoisted(() => ({
   state: { status: "idle" } as ClubFramesState,
@@ -65,12 +67,16 @@ const ready = (spots: readonly Spot[] = LINE) => {
   hook.state = { status: "ready", capture: capture(spots) };
 };
 
+let camera: "dtl" | "face" = "face";
+
 function view(marks: typeof MARKS, setMark: SwingViewResult["setMark"]) {
   const result = {
     url: "blob:swing",
     frames: [],
     aspect: WIDTH / HEIGHT,
+    slow: 1,
     report: {
+      view: camera,
       phases: { takeawayTMs: marks.takeaway, topTMs: marks.top, impactTMs: marks.impact },
     },
     setMark,
@@ -111,6 +117,7 @@ const tapThree = (spots: readonly Spot[] = LINE) => {
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 
 beforeEach(() => {
+  camera = "face";
   hook.state = { status: "idle" };
   hook.start.mockReset();
   hook.cancel.mockReset();
@@ -295,5 +302,65 @@ describe("ClubPathPanel impact suggestion", () => {
     expect(setMark).not.toHaveBeenCalled();
     await user.click(move);
     expect(setMark).toHaveBeenCalledExactlyOnceWith("impact", 700);
+  });
+});
+
+describe("ClubPathPanel way down against way up", () => {
+  /** Up on x = 200, over the top, and down nearer the ball. */
+  const OUTSIDE: readonly Spot[] = [
+    [200, 200],
+    [200, 200],
+    [200, 120],
+    [200, 60],
+    [150, 40],
+    [240, 80],
+    [240, 200],
+    [200, 200],
+  ];
+  const withHips = (hipX: number) => {
+    const at: Point2 = { x: hipX, y: 100 };
+    const captured = capture(OUTSIDE);
+    for (const f of captured.frames) {
+      f.pose[LANDMARK.LEFT_HIP] = at;
+      f.pose[LANDMARK.RIGHT_HIP] = at;
+    }
+    hook.state = { status: "ready", capture: captured };
+  };
+
+  const heading = () =>
+    screen.queryByRole("heading", { name: "Way down against way up" });
+
+  it("shows the side, the size and the source, down the line only", () => {
+    withHips(100);
+    camera = "dtl";
+    setup();
+    expect(heading()).not.toBeInTheDocument();
+    tapThree(OUTSIDE);
+    for (let i = 0; i < 8; i++) {
+      fireEvent.click(button("impact"));
+      const go = screen.queryByRole("button", { name: /^Go to 0\./ });
+      if (!go) break;
+      fireEvent.click(go);
+      const t = Number(screen.getByRole("slider").getAttribute("aria-valuenow"));
+      tap(OUTSIDE[t]!);
+    }
+    expect(screen.getByText("Outside")).toBeInTheDocument();
+    expect(screen.getByText(/0\.80 torso lengths/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Martin, Clark/ })).toBeInTheDocument();
+  });
+
+  it("says what is missing when the ball side is not known", () => {
+    withHips(200);
+    camera = "dtl";
+    setup();
+    tapThree(OUTSIDE);
+    expect(screen.getByText(/can't tell which side the ball is on/)).toBeInTheDocument();
+  });
+
+  it("stays out of the face-on view", () => {
+    withHips(100);
+    setup();
+    tapThree(OUTSIDE);
+    expect(heading()).not.toBeInTheDocument();
   });
 });

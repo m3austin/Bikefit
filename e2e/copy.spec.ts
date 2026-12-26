@@ -42,6 +42,7 @@ const routes = [
   "/golf/clubs",
   "/golf/video",
   "/golf/drills",
+  "/golf/progress",
   "/running",
   "/running/video",
   "/running/drills",

@@ -1,13 +1,20 @@
 /*
  * The golf side of the club path trace: what stretch of the clip and what part
  * of the picture to capture, and how to read the path the kernel traced.
- * Pure; no React or DOM. Design:
+ * Pure; no React or DOM. Every tMs is video time. `slow` is how many times
+ * slower than life the clip plays, and the lengths of time below are real.
+ * Design:
  * docs/superpowers/specs/2026-12-25-golf-club-path-design.md
  */
 
 import type { Point2 } from "@/lib/kernel/geometry";
 import { landmarkPoint } from "@/lib/kernel/keyframes";
-import type { PathPoint } from "@/lib/kernel/object-path";
+import {
+  tracePath,
+  type PathFrame,
+  type PathPoint,
+  type PathTap,
+} from "@/lib/kernel/object-path";
 import { LANDMARK, type PoseFrame } from "@/lib/pose-model";
 
 export const CLUB_PATH = {
@@ -17,6 +24,23 @@ export const CLUB_PATH = {
   stepMs: 1000 / 60,
   /** PLACEHOLDER: most samples in the window, to bound memory and time. */
   maxSamples: 90,
+  /** PLACEHOLDER: finest sampling step, one sample of a 240 fps clip. */
+  fineMs: 1000 / 240,
+  /** PLACEHOLDER: steps to sample at when the clip has fine frames, counted in
+   * fineMs: on the way back, then from the top on. The first pair that fits
+   * maxFrames is used. */
+  fineSteps: [
+    [4, 1],
+    [4, 2],
+    [8, 2],
+  ],
+  /** PLACEHOLDER: most pictures kept at once, to bound memory. */
+  maxFrames: 120,
+  /** PLACEHOLDER: fine samples looked at just before impact, and how many of
+   * them must show a new picture for the clip to have fine frames. A 60 fps
+   * clip shows two in that time, a 120 fps clip four. */
+  probeSamples: 8,
+  probeChanges: 3,
   /** PLACEHOLDER: longest side of a captured picture, in pixels. */
   maxSidePx: 640,
   /** PLACEHOLDER: club reach beyond the body, in torso lengths, each side. */
@@ -33,6 +57,14 @@ export const CLUB_PATH = {
   /** PLACEHOLDER: how far past the captured frames a mark may sit, about one
    * frame of a 30 fps clip. */
   edgeMs: 35,
+  /** PLACEHOLDER: heights at which the way down is compared with the way up,
+   * as shares of the rise from the start to the highest point. */
+  gapHeights: [0.25, 0.4, 0.55],
+  /** PLACEHOLDER: a sideways gap under this many torso lengths is no gap. */
+  gapDeadZone: 0.1,
+  /** PLACEHOLDER: how far, in torso lengths, the club head must start from the
+   * hips to say which side the ball is on. */
+  ballSideMin: 0.3,
 } as const;
 
 export type ClubWindow = { fromMs: number; toMs: number };
@@ -40,22 +72,81 @@ export type ClubWindow = { fromMs: number; toMs: number };
 export function clubWindow(
   marks: { takeaway: number; impact: number },
   clipEndMs: number,
+  slow: number,
 ): ClubWindow {
   return {
-    fromMs: Math.max(0, marks.takeaway - CLUB_PATH.padMs),
-    toMs: Math.min(clipEndMs, marks.impact + CLUB_PATH.padMs),
+    fromMs: Math.max(0, marks.takeaway - CLUB_PATH.padMs * slow),
+    toMs: Math.min(clipEndMs, marks.impact + CLUB_PATH.padMs * slow),
   };
 }
 
 /** Times to seek to: the window, plus one sample on each side so its first
  * and last frames have neighbors. */
-export function sampleTimes(window: ClubWindow, clipEndMs: number): number[] {
+export function sampleTimes(
+  window: ClubWindow,
+  clipEndMs: number,
+  slow: number,
+): number[] {
   const span = window.toMs - window.fromMs;
-  const step = Math.max(CLUB_PATH.stepMs, span / (CLUB_PATH.maxSamples - 1));
+  const step = Math.max(
+    CLUB_PATH.stepMs * slow,
+    span / (CLUB_PATH.maxSamples - 1),
+  );
   const count = Math.floor(span / step + 1e-6) + 1;
   return Array.from({ length: count + 2 }, (_, i) =>
     Math.min(clipEndMs, Math.max(0, window.fromMs + (i - 1) * step)),
   );
+}
+
+/** Times that show whether the clip has more than 60 real frames a second. */
+export function probeTimes(impactMs: number, slow: number): number[] {
+  return Array.from({ length: CLUB_PATH.probeSamples + 1 }, (_, i) =>
+    Math.max(
+      0,
+      impactMs - (CLUB_PATH.probeSamples - i) * CLUB_PATH.fineMs * slow,
+    ),
+  );
+}
+
+/** Like sampleTimes, for a clip with fine frames: closer together on the way
+ * down. Counted out from impact, where the club is fastest, so the times there
+ * are evenly spaced. */
+export function fineTimes(
+  window: ClubWindow,
+  marks: { top: number; impact: number },
+  clipEndMs: number,
+  slow: number,
+): number[] {
+  const { fineMs, fineSteps, maxFrames } = CLUB_PATH;
+  for (const [back, down] of fineSteps) {
+    const step = (t: number) =>
+      fineMs * slow * (t <= marks.top ? back : down);
+    const times = [marks.impact];
+    for (let t = marks.impact; t <= window.toMs; ) times.push((t += step(t)));
+    for (let t = marks.impact; t >= window.fromMs; ) times.push((t -= step(t)));
+    // The takeaway and top marks can each add a picture.
+    if (times.length + 2 <= maxFrames) {
+      return times
+        .map((t) => Math.min(clipEndMs, Math.max(0, t)))
+        .sort((a, b) => a - b);
+    }
+  }
+  return sampleTimes(window, clipEndMs, slow);
+}
+
+/** The traced path, in video time. The kernel works out speeds, so it is given
+ * real time. */
+export function traceClub(
+  frames: readonly PathFrame[],
+  taps: readonly PathTap[],
+  bodyScale: number,
+  slow: number,
+): PathPoint[] {
+  return tracePath(
+    frames.map((f) => ({ ...f, tMs: f.tMs / slow })),
+    taps,
+    bodyScale,
+  ).map((p) => ({ ...p, tMs: frames[p.index]!.tMs }));
 }
 
 /** The frame on screen at a time: the last one seen by then. */
@@ -198,14 +289,16 @@ export function leastSure(
 export function marksMissing(
   frames: ReadonlyArray<{ fromMs: number }>,
   marks: { takeaway: number; impact: number },
+  slow: number,
 ): boolean {
+  const edge = CLUB_PATH.edgeMs * slow;
   const first = frames[0];
   const last = frames[frames.length - 1];
   return (
     !first ||
     !last ||
-    marks.takeaway < first.fromMs - CLUB_PATH.edgeMs ||
-    marks.impact > last.fromMs + CLUB_PATH.edgeMs
+    marks.takeaway < first.fromMs - edge ||
+    marks.impact > last.fromMs + edge
   );
 }
 
@@ -234,4 +327,108 @@ export function closestReturn(
     }
   }
   return best;
+}
+
+/** The first point from the takeaway on that is not a guess: where the club
+ * head started, and so where the ball is. */
+function startPoint(
+  points: readonly PathPoint[],
+  takeawayAt: number,
+): PathPoint | null {
+  return (
+    points.find((p) => p.index >= takeawayAt && p.kind !== "estimate") ?? null
+  );
+}
+
+/** Where a line of points first rises through a height: how far across, or
+ * the guesses that keep it from being read. Null when it never rises that far. */
+function risesThrough(
+  points: readonly PathPoint[],
+  y: number,
+): number | PathPoint[] | null {
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    if (a.y <= y || b.y > y) continue;
+    const guessed = [a, b].filter((p) => p.kind === "estimate");
+    return guessed.length > 0
+      ? guessed
+      : a.x + ((b.x - a.x) * (a.y - y)) / (a.y - b.y);
+  }
+  return null;
+}
+
+export type WayDown =
+  | {
+      ok: true;
+      /** Outside is toward the ball. Mixed: it depends on the height. */
+      side: "outside" | "inside" | "same" | "mixed";
+      /** Middle gap in torso lengths, positive toward the ball. */
+      gap: number;
+    }
+  | {
+      ok: false;
+      why: "hips" | "points";
+      /** The least sure of the guesses in the way, where a tap would help. */
+      guess: PathPoint | null;
+    };
+
+/** Down the line: how far the way down sits from the way up. `points` are the
+ * drawn ones; the two marks are frame numbers. */
+export function compareWayDown(
+  points: readonly PathPoint[],
+  frames: ReadonlyArray<{ pose: ReadonlyArray<Point2 | null> }>,
+  at: { takeaway: number; impact: number },
+  bodyScale: number,
+): WayDown {
+  const start = startPoint(points, at.takeaway);
+  if (!start) return { ok: false, why: "points", guess: null };
+  const pose = frames[start.index]?.pose ?? [];
+  const l = pose[LANDMARK.LEFT_HIP];
+  const r = pose[LANDMARK.RIGHT_HIP];
+  if (!l || !r) return { ok: false, why: "hips", guess: null };
+  const reach = start.x - (l.x + r.x) / 2;
+  if (Math.abs(reach) < CLUB_PATH.ballSideMin * bodyScale) {
+    return { ok: false, why: "hips", guess: null };
+  }
+
+  const swing = points.filter(
+    (p) => p.index >= start.index && p.index <= at.impact,
+  );
+  const highest = swing.reduce((best, p) => (p.y < best.y ? p : best), start);
+  const up = swing.filter((p) => p.index <= highest.index);
+  // Read backwards, the last fall through a height is the first rise.
+  const down = swing.filter((p) => p.index >= highest.index).reverse();
+  /** Per height that cannot be read yet, the guesses that would fix it. */
+  const inTheWay: PathPoint[][] = [];
+  const gaps: number[] = [];
+  for (const share of CLUB_PATH.gapHeights) {
+    const y = start.y + (highest.y - start.y) * share;
+    const a = risesThrough(up, y);
+    const b = risesThrough(down, y);
+    if (typeof a === "number" && typeof b === "number") {
+      gaps.push(((b - a) * Math.sign(reach)) / bodyScale);
+    } else if (a !== null && b !== null) {
+      inTheWay.push([a, b].flatMap((c) => (typeof c === "number" ? [] : c)));
+    }
+  }
+  gaps.sort((a, b) => a - b);
+  if (gaps.length < 2) {
+    // The height that takes the fewest taps to make readable.
+    const nearest = inTheWay.sort((a, b) => a.length - b.length)[0] ?? [];
+    return { ok: false, why: "points", guess: leastSure(nearest, -1) };
+  }
+
+  const half = gaps.length / 2;
+  const gap = (gaps[Math.ceil(half) - 1]! + gaps[Math.floor(half)]!) / 2;
+  const zone = CLUB_PATH.gapDeadZone;
+  const side =
+    gaps[0]! < -zone && gaps[gaps.length - 1]! > zone
+      ? "mixed"
+      : Math.abs(gap) <= zone
+        ? "same"
+        : gap > 0
+          ? "outside"
+          : "inside";
+  return { ok: true, side, gap };
 }

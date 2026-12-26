@@ -22,7 +22,8 @@ export type ReferenceId =
   | "grober-cholewicki-2006"
   | "tpi-loss-of-posture"
   | "tpi-sway"
-  | "tpi-slide";
+  | "tpi-slide"
+  | "martin-2026";
 
 export type Reference = {
   /** Short label for an inline cite, e.g. "Hamley & Thomas, 1967". */
@@ -114,6 +115,14 @@ export const REFERENCES: Record<ReferenceId, Reference> = {
     kind: "coaching",
     url: "https://www.mytpi.com/improve-my-game/swing-characteristics/slide",
     note: "Defines excessive lower-body movement toward the target in the downswing. The percentages we show are our own way of measuring it on video.",
+  },
+  "martin-2026": {
+    short: "Martin, Clark & Keshtmand, 2026",
+    citation:
+      "Martin O, Clark J, Keshtmand N. Detecting Common Golfing Faults Using AI and Video-Derived Biomechanical Features. arXiv:2611.11515; 2026.",
+    kind: "preprint",
+    url: "https://arxiv.org/abs/2611.11515",
+    note: "In down-the-line video, club head height above the swing plane was its strongest single sign of coming over the top, and hip movement toward the ball its strongest sign of early extension. The data sets were small (160 and 143 swings) and no coach graded them. We show related readings of our own, without its model or any limit taken from it.",
   },
 };
 

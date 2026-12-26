@@ -34,6 +34,10 @@ test("a sport shows its own tools in a contextual sub-bar", async ({
     "href",
     "/golf/video",
   );
+  await expect(sub.getByRole("link", { name: "Your swings" })).toHaveAttribute(
+    "href",
+    "/golf/progress",
+  );
   await expect(sub.getByRole("link", { name: "Club fitting" })).toHaveAttribute(
     "href",
     "/golf/clubs",

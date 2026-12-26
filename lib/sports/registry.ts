@@ -29,6 +29,7 @@ export const SPORTS: readonly SportModule[] = [
     tagline: "Your swing, measured. Your excuses, filmed.",
     tools: [
       { label: "Swing video", href: "/golf/video" },
+      { label: "Your swings", href: "/golf/progress" },
       { label: "Club fitting", href: "/golf/clubs" },
       { label: "Drills", href: "/golf/drills" },
     ],

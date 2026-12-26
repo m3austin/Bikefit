@@ -81,3 +81,62 @@ describe("validateBackup rejects bad input (import changes nothing)", () => {
     expect(r.ok).toBe(true);
   });
 });
+
+describe("backup video results", () => {
+  const analysis = {
+    id: "s1",
+    sport: "golf",
+    variant: "swing-dtl",
+    overall: 7,
+    metrics: [
+      {
+        key: "tempo",
+        label: "Tempo",
+        value: 3,
+        target: { low: 2.5, high: 3.5, margin: 0.5, unit: "ratio" as const },
+        verdict: "in_range" as const,
+        score: 9,
+      },
+    ],
+    createdAt: 5,
+    club: "driver",
+    launch: { clubSpeedMph: 100 },
+  };
+  const file = (analyses: unknown) => ({
+    app: "bikefit",
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    fits: [],
+    analyses,
+  });
+
+  it("round-trips them", () => {
+    const r = validateBackup(
+      buildBackup({
+        settings: {},
+        profile: null,
+        fits: [],
+        analyses: [analysis],
+        exportedAt: "",
+      }),
+    );
+    expect(r.ok && r.data.analyses).toEqual([{ ...analysis, rough: false }]);
+  });
+
+  it("accepts an older backup without any", () => {
+    const r = validateBackup(file(undefined));
+    expect(r.ok && r.data.analyses).toEqual([]);
+  });
+
+  it("rejects damaged rows", () => {
+    expect(validateBackup(file("nope")).ok).toBe(false);
+    expect(validateBackup(file([{ id: "x" }])).ok).toBe(false);
+    expect(validateBackup(file([{ ...analysis, metrics: [{ key: "tempo" }] }])).ok).toBe(false);
+  });
+
+  it("drops wrongly typed details", () => {
+    const r = validateBackup(
+      file([{ ...analysis, club: 7, launch: { clubSpeedMph: "fast" } }]),
+    );
+    expect(r.ok && r.data.analyses[0]).toMatchObject({ club: undefined, launch: undefined });
+  });
+});

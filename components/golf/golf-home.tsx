@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Club, Video, type LucideIcon } from "lucide-react";
+import { Club, History, Video, type LucideIcon } from "lucide-react";
 
 /*
  * The GolfFit home: choose between the two tools (docs/sportfit/02 section
@@ -26,6 +26,13 @@ const TOOLS: Array<{
     body: "Two body measurements give you a sensible starting club length, plus plain-language primers on lie, grip, and flex.",
     meta: "No camera needed",
   },
+  {
+    href: "/golf/progress",
+    icon: History,
+    title: "Your swings",
+    body: "Look back at the swings you have analyzed, follow each number over time, and add the club and any launch monitor numbers.",
+    meta: "Saved on this device",
+  },
 ];
 
 export function GolfHome() {
@@ -39,12 +46,12 @@ export function GolfHome() {
           How do you want to work on your game?
         </h1>
         <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
-          Both are free and honest about their limits. The video analysis is a
+          All free and honest about their limits. The video analysis is a
           measuring tool, not a lesson; the club numbers are starting points,
           not a fitting.
         </p>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {TOOLS.map((tool) => (
           <Link
             key={tool.href}

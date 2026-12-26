@@ -31,6 +31,7 @@ const staticRoutes = [
   ["/golf/clubs", "club fitting"],
   ["/golf/video", "golf video upload"],
   ["/golf/drills", "golf drills"],
+  ["/golf/progress", "golf swing history (empty)"],
   ["/running", "running home"],
   ["/running/video", "running video upload"],
   ["/running/drills", "running drills"],

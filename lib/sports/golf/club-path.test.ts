@@ -1,21 +1,26 @@
 import { describe, expect, it } from "vitest";
 
+import type { Point2 } from "@/lib/kernel/geometry";
 import type { PathPoint } from "@/lib/kernel/object-path";
 import { LANDMARK, type PoseFrame } from "@/lib/pose-model";
 import {
   CLUB_PATH,
   closestReturn,
   clubWindow,
+  compareWayDown,
+  fineTimes,
   frameAt,
   guesses,
   leastSure,
   marksMissing,
   pictureRegion,
   pivotOf,
+  probeTimes,
   regionPose,
   sampleTimes,
   shownPath,
   torsoLength,
+  traceClub,
 } from "@/lib/sports/golf/club-path";
 
 function pose(joints: Record<number, [number, number]>): PoseFrame {
@@ -45,18 +50,18 @@ const point = (
 
 describe("window and sampling", () => {
   it("pads the swing and stays inside the clip", () => {
-    expect(clubWindow({ takeaway: 50, impact: 950 }, 1000)).toEqual({
+    expect(clubWindow({ takeaway: 50, impact: 950 }, 1000, 1)).toEqual({
       fromMs: 0,
       toMs: 1000,
     });
-    expect(clubWindow({ takeaway: 500, impact: 900 }, 2000)).toEqual({
+    expect(clubWindow({ takeaway: 500, impact: 900 }, 2000, 1)).toEqual({
       fromMs: 400,
       toMs: 1000,
     });
   });
 
   it("samples at 60 Hz with one extra on each side", () => {
-    const times = sampleTimes({ fromMs: 400, toMs: 1000 }, 5000);
+    const times = sampleTimes({ fromMs: 400, toMs: 1000 }, 5000, 1);
     expect(times).toHaveLength(39);
     expect(times[0]).toBeCloseTo(400 - 1000 / 60);
     expect(times[1]).toBe(400);
@@ -64,10 +69,62 @@ describe("window and sampling", () => {
   });
 
   it("samples a long window more coarsely", () => {
-    const times = sampleTimes({ fromMs: 0, toMs: 4000 }, 4000);
+    const times = sampleTimes({ fromMs: 0, toMs: 4000 }, 4000, 1);
     expect(times).toHaveLength(CLUB_PATH.maxSamples + 2);
     expect(Math.min(...times)).toBe(0);
     expect(Math.max(...times)).toBe(4000);
+  });
+
+  it("stretches the window, the step and the edge for slow motion", () => {
+    const window = clubWindow({ takeaway: 4000, impact: 9000 }, 60_000, 4);
+    expect(window).toEqual({ fromMs: 3600, toMs: 9400 });
+    const times = sampleTimes(window, 60_000, 4);
+    expect(times).toHaveLength(90);
+    expect(times[2]! - times[1]!).toBeCloseTo(4000 / 60);
+    const frames = [{ fromMs: 4000 }, { fromMs: 9000 }];
+    const impact = 9000 + 4 * CLUB_PATH.edgeMs;
+    expect(marksMissing(frames, { takeaway: 4000, impact }, 4)).toBe(false);
+    expect(marksMissing(frames, { takeaway: 4000, impact }, 1)).toBe(true);
+  });
+
+  it("looks for fine frames in the 33 real ms before impact", () => {
+    const times = probeTimes(1000, 4);
+    expect(times).toHaveLength(9);
+    expect(times[8]).toBe(1000);
+    expect(times[0]).toBeCloseTo(1000 - (4 * 1000) / 30);
+    expect(Math.min(...probeTimes(10, 1))).toBe(0);
+  });
+
+  describe.each([1, 4, 8])("with fine frames, at slow %i", (slow) => {
+    const gaps = (backMs: number) => {
+      const marks = { top: (200 + backMs) * slow, impact: (450 + backMs) * slow };
+      const window = clubWindow(
+        { takeaway: 200 * slow, impact: marks.impact },
+        1e6,
+        slow,
+      );
+      const times = fineTimes(window, marks, 1e6, slow);
+      expect(times.length + 2).toBeLessThanOrEqual(CLUB_PATH.maxFrames);
+      expect(times[0]!).toBeLessThan(window.fromMs);
+      expect(times[times.length - 1]!).toBeGreaterThan(window.toMs);
+      // Impact is on the grid, so its frame keeps an even time.
+      expect(Math.min(...times.map((t) => Math.abs(t - marks.impact)))).toBe(0);
+      const real = times.slice(1).map((t, i) => (t - times[i]!) / slow);
+      return [real[0]!, real[real.length - 1]!].map((g) => Math.round(1000 / g));
+    };
+
+    it("reads the way down as finely as the picture limit allows", () => {
+      expect(gaps(300)).toEqual([60, 240]);
+      expect(gaps(800)).toEqual([60, 120]);
+      expect(gaps(1500)).toEqual([30, 120]);
+    });
+  });
+
+  it("falls back to the coarse grid for a very long window", () => {
+    const window = { fromMs: 0, toMs: 9000 };
+    expect(fineTimes(window, { top: 8000, impact: 8900 }, 1e5, 1)).toEqual(
+      sampleTimes(window, 1e5, 1),
+    );
   });
 
   it("finds the frame on screen for a 30 fps clip sampled at 60 Hz", () => {
@@ -86,14 +143,14 @@ describe("window and sampling", () => {
     const frames = [{ fromMs: 400 }, { fromMs: 1000 }];
     const edge = CLUB_PATH.edgeMs;
     const missing = (takeaway: number, impact: number) =>
-      marksMissing(frames, { takeaway, impact });
+      marksMissing(frames, { takeaway, impact }, 1);
     expect(missing(500, 900)).toBe(false);
     expect(missing(400 - edge, 1000 + edge)).toBe(false);
     expect(missing(400 - edge - 1, 900)).toBe(true);
     expect(missing(500, 1000 + edge + 1)).toBe(true);
     expect(missing(0, 900)).toBe(true);
     expect(missing(500, 3000)).toBe(true);
-    expect(marksMissing([], { takeaway: 500, impact: 900 })).toBe(true);
+    expect(marksMissing([], { takeaway: 500, impact: 900 }, 1)).toBe(true);
   });
 });
 
@@ -201,5 +258,121 @@ describe("reading the path", () => {
       point(50, "sure", 2),
     ];
     expect(closestReturn(early, 10, 30, 100)?.tMs).toBe(50);
+  });
+});
+
+describe("tracing in slow motion", () => {
+  it("gives the same path as at normal speed, in video time", () => {
+    // Uneven spacing, a head on a curve, and a rival that jumps about.
+    const real = [0, 17, 33, 50, 54, 58, 63, 67, 71];
+    const frames = (slow: number) =>
+      real.map((t, i) => ({
+        tMs: t * slow,
+        pivot: { x: 100, y: 100 },
+        candidates: [
+          { x: 40 + t, y: 200 - t * t * 0.01, motion: 8, color: [0, 0, 0] as const, beyond: 0 },
+          { x: 100 + 40 * (i % 2), y: 60, motion: 9, color: [40, 40, 40] as const, beyond: 0 },
+        ],
+      }));
+    const taps = [0, 3, 8].map((index) => {
+      const { x, y, color } = frames(1)[index]!.candidates[0]!;
+      return { index, x, y, color };
+    });
+    const normal = traceClub(frames(1), taps, 50, 1);
+    const slowed = traceClub(frames(4), taps, 50, 4);
+    expect(slowed.map((p) => p.tMs)).toEqual(real.map((t) => t * 4));
+    slowed.forEach((p, i) => {
+      expect(p).toMatchObject({ x: normal[i]!.x, y: normal[i]!.y, kind: normal[i]!.kind });
+      expect(p.margin).toBeCloseTo(normal[i]!.margin);
+    });
+  });
+});
+
+describe("way down against way up", () => {
+  const SCALE = 100;
+  /** Up along x = 100, over the top at y = 0, down `gap` torso lengths nearer
+   * the ball, per height from the top down. The hips are 100 px behind. */
+  const swing = (
+    gaps: readonly [number, number, number],
+    { mirror = 1, guesses = [] as number[] } = {},
+  ) => {
+    // Heights straddle 55, 40 and 25 percent of a 200 px rise.
+    const spots: [number, number][] = [
+      [100, 200], [100, 160], [100, 135], [100, 105], [100, 60], [60, 0],
+      [100 + SCALE * gaps[0], 60], [100 + SCALE * gaps[0], 105],
+      [100 + SCALE * gaps[1], 105], [100 + SCALE * gaps[1], 135],
+      [100 + SCALE * gaps[2], 135], [100 + SCALE * gaps[2], 160],
+      [100, 200],
+    ];
+    const points: PathPoint[] = spots.map(([x, y], index) => ({
+      index,
+      tMs: index * 10,
+      x: mirror * x,
+      y,
+      kind: guesses.includes(index) ? "estimate" : index % 5 ? "sure" : "tapped",
+      margin: index / 10,
+    }));
+    const hips: (Point2 | null)[] = [];
+    hips[LANDMARK.LEFT_HIP] = { x: mirror * -10, y: 100 };
+    hips[LANDMARK.RIGHT_HIP] = { x: mirror * 10, y: 100 };
+    return compareWayDown(
+      points,
+      points.map(() => ({ pose: hips })),
+      { takeaway: 0, impact: 12 },
+      SCALE,
+    );
+  };
+
+  it.each([
+    ["right-handed", 1],
+    ["left-handed", -1],
+  ])("reads toward the ball as positive: %s", (_, mirror) => {
+    expect(swing([0.3, 0.4, 0.5], { mirror })).toEqual({
+      ok: true,
+      side: "outside",
+      gap: expect.closeTo(0.4) as number,
+    });
+    expect(swing([-0.3, -0.2, -0.5], { mirror })).toEqual({
+      ok: true,
+      side: "inside",
+      gap: expect.closeTo(-0.3) as number,
+    });
+  });
+
+  it("calls a small gap the same, and a changing side mixed", () => {
+    expect(swing([0.05, -0.05, 0.08])).toMatchObject({ side: "same" });
+    expect(swing([0.3, 0.05, -0.3])).toMatchObject({ side: "mixed" });
+    // A dip inside the dead zone is not a second side.
+    expect(swing([0.3, 0.3, -0.05])).toMatchObject({ side: "outside" });
+  });
+
+  it("uses only solid crossings, and needs two of them", () => {
+    // Points 1 and 2 are either side of the lowest height.
+    expect(swing([0.3, 0.4, 9], { guesses: [1] })).toEqual({
+      ok: true,
+      side: "outside",
+      gap: expect.closeTo(0.35) as number,
+    });
+    const blocked = swing([0.3, 0.4, 0.5], { guesses: [1, 9, 4, 7] });
+    expect(blocked).toMatchObject({ ok: false, why: "points" });
+    // The lowest and middle heights need one tap each; the first is offered.
+    expect(!blocked.ok && blocked.guess?.index).toBe(1);
+  });
+
+  it("ignores a guess away from the heights it reads", () => {
+    expect(swing([0.3, 0.4, 0.5], { guesses: [5] })).toMatchObject({ ok: true });
+  });
+
+  it("says when the ball side is not known", () => {
+    const at = { takeaway: 0, impact: 1 };
+    const path = [point(0, "tapped", 100), point(10, "tapped", 100)];
+    expect(compareWayDown(path, [], at, SCALE)).toMatchObject({ why: "hips" });
+    const under: (Point2 | null)[] = [];
+    under[LANDMARK.LEFT_HIP] = { x: 90, y: 0 };
+    under[LANDMARK.RIGHT_HIP] = { x: 110, y: 0 };
+    expect(
+      compareWayDown(path, [{ pose: under }, { pose: under }], at, SCALE),
+    ).toMatchObject({ why: "hips" });
+    expect(compareWayDown([], [], at, SCALE)).toMatchObject({ why: "points" });
   });
 });

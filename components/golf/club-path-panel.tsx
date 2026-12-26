@@ -10,26 +10,26 @@ import {
   type ClubFrame,
   type ClubMarks,
 } from "@/components/golf/use-club-frames";
+import { Cite } from "@/components/kernel/cite";
 import { useConfirmDelete } from "@/components/fit/use-confirm-delete";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { useToast } from "@/components/toast-provider";
 import type { Point2 } from "@/lib/kernel/geometry";
-import {
-  averageColorAt,
-  tracePath,
-  type PathTap,
-} from "@/lib/kernel/object-path";
+import { averageColorAt, type PathTap } from "@/lib/kernel/object-path";
 import { POSE_CONNECTIONS } from "@/lib/pose-model";
 import {
   CLUB_PATH,
   closestReturn,
+  compareWayDown,
   frameAt,
   guesses,
   leastSure,
   marksMissing,
   shownPath,
+  traceClub,
   type PathRun,
+  type WayDown,
 } from "@/lib/sports/golf/club-path";
 import { cn } from "@/lib/utils";
 
@@ -369,13 +369,87 @@ function ClubSketch({
   );
 }
 
+const WAY_DOWN = {
+  outside: {
+    title: "Outside",
+    text: "The club came down closer to the ball than it went up. Coaches call a large version of this over the top.",
+  },
+  inside: {
+    title: "Inside",
+    text: "The club came down further from the ball than it went up.",
+  },
+  same: {
+    title: "About the same",
+    text: "The club came down close to the line it went up on.",
+  },
+  mixed: {
+    title: "Mixed",
+    text: "The club came down closer to the ball at some heights and further from it at others.",
+  },
+};
+
+/** Down the line only: which side of the way up the club came down on. */
+function WayDownReading({
+  wayDown,
+  onShow,
+}: {
+  wayDown: WayDown;
+  onShow: (index: number) => void;
+}) {
+  const { guess } = wayDown.ok ? { guess: null } : wayDown;
+  return (
+    <div className="flex flex-col items-start gap-2 rounded-md border border-line bg-surface-2 p-3">
+      <h4 className="text-sm font-medium text-ink">Way down against way up</h4>
+      {wayDown.ok ? (
+        <>
+          <p className="measurement text-xl font-semibold text-ink">
+            {WAY_DOWN[wayDown.side].title}
+          </p>
+          <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
+            {WAY_DOWN[wayDown.side].text}{" "}
+            {wayDown.side === "mixed"
+              ? null
+              : `The middle gap is ${Math.abs(wayDown.gap).toFixed(2)} torso lengths. `}
+            Where the camera stands changes this, so compare swings filmed from
+            the same spot.
+          </p>
+          <Cite id="martin-2026" />
+        </>
+      ) : (
+        <>
+          <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
+            {wayDown.why === "hips"
+              ? "Not readable: we can't tell which side the ball is on. Film from behind your hands, with your hips and the club head clear at takeaway."
+              : guess
+                ? "Not readable yet. It needs solid points, not guesses, on the way up and the way down. Tap the club head in the least sure frame that matters here."
+                : "Not readable yet. The path has to run from takeaway, over the top and down to impact. Check those three points."}
+          </p>
+          {guess ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onShow(guess.index)}
+            >
+              Go to {seconds(guess.tMs)}
+            </Button>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
 function ClubTracer({
   capture,
+  downTheLine,
+  slow,
   marks,
   setMark,
   readAgain,
 }: {
   capture: ClubCapture;
+  downTheLine: boolean;
+  slow: number;
   marks: ClubMarks;
   setMark: SwingViewResult["setMark"];
   readAgain: () => void;
@@ -406,8 +480,8 @@ function ClubTracer({
   const current = index ?? markAt[0]!;
   const frame = frames[current]!;
   const path = React.useMemo(
-    () => (taps.length >= 3 ? tracePath(frames, taps, bodyScale) : []),
-    [frames, taps, bodyScale],
+    () => (taps.length >= 3 ? traceClub(frames, taps, bodyScale, slow) : []),
+    [frames, taps, bodyScale, slow],
   );
   const { points, runs } = React.useMemo(
     () => shownPath(path, marks.top),
@@ -438,9 +512,23 @@ function ClubTracer({
   const suggestion =
     home &&
     home.index !== impactAt &&
-    Math.abs(home.tMs - marks.impact) > CLUB_PATH.impactGapMs
+    Math.abs(home.tMs - marks.impact) > CLUB_PATH.impactGapMs * slow
       ? home
       : null;
+
+  const takeawayAt = markAt[0]!;
+  const wayDown = React.useMemo(
+    () =>
+      downTheLine && points.length > 0
+        ? compareWayDown(
+            points,
+            frames,
+            { takeaway: takeawayAt, impact: impactAt },
+            bodyScale,
+          )
+        : null,
+    [downTheLine, points, frames, takeawayAt, impactAt, bodyScale],
+  );
 
   const step = STEPS[taps.length];
 
@@ -504,7 +592,7 @@ function ClubTracer({
             : "Tap the club head in any frame to correct the path."}
         </p>
         <p id={hintId} className="text-xs leading-relaxed text-ink-muted">
-          {step ? "If the club head is hidden or out of the picture, step a frame either way. " : ""}
+          {step ? "Tap the club itself, not its shadow. If the club head is hidden or out of the picture, step a frame either way. " : ""}
           <span className="max-sm:hidden">
             With a keyboard, move the crosshair with the arrow keys (Shift for
             bigger steps) and press Enter or Space to place it.
@@ -512,7 +600,7 @@ function ClubTracer({
         </p>
       </div>
 
-      {marksMissing(frames, marks) ? (
+      {marksMissing(frames, marks, slow) ? (
         <div
           role="note"
           className="flex flex-col items-start gap-2 rounded-md border border-line bg-surface-2 p-3"
@@ -639,6 +727,8 @@ function ClubTracer({
         </div>
       ) : null}
 
+      {wayDown ? <WayDownReading wayDown={wayDown} onShow={goTo} /> : null}
+
       <div className="flex flex-wrap gap-2">
         {tapHere && taps.length > 3 ? (
           <Button
@@ -704,6 +794,7 @@ export function ClubPathPanel({
     result.url,
     result.frames,
     result.aspect,
+    result.slow,
   );
   const titleId = React.useId();
   const p = result.report.phases;
@@ -779,6 +870,8 @@ export function ClubPathPanel({
       {state.status === "ready" ? (
         <ClubTracer
           capture={state.capture}
+          downTheLine={result.report.view === "dtl"}
+          slow={result.slow}
           marks={marks}
           setMark={result.setMark}
           readAgain={() => start(marks)}

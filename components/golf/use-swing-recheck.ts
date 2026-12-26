@@ -62,6 +62,7 @@ export function loadVideo(url: string): Promise<HTMLVideoElement> {
 async function recheckMarks(
   url: string,
   marks: SwingMarks,
+  slow: number,
   cancelled: () => boolean,
 ): Promise<SwingRecheck | null> {
   const video = await loadVideo(url);
@@ -79,7 +80,8 @@ async function recheckMarks(
       const readMark = async (id: MarkId): Promise<MarkDetections> => {
         const at = await read(marks[id]);
         const nearby: PoseFrame[][] = [];
-        for (const offset of [-SWING_CHECKS.nearbyMs, SWING_CHECKS.nearbyMs]) {
+        const nearbyMs = SWING_CHECKS.nearbyMs * slow;
+        for (const offset of [-nearbyMs, nearbyMs]) {
           const t = marks[id] + offset;
           if (cancelled() || t < 0 || t > video.duration * 1000) continue;
           nearby.push(await read(t));
@@ -104,10 +106,11 @@ async function recheckMarks(
 export function useSwingRecheck(
   url: string | undefined,
   marks: SwingMarks | null,
+  slow: number,
 ): RecheckState {
   const key =
     url && marks
-      ? `${url}|${marks.takeaway}|${marks.top}|${marks.impact}`
+      ? `${url}|${marks.takeaway}|${marks.top}|${marks.impact}|${slow}`
       : null;
   const [result, setResult] = React.useState<{
     key: string;
@@ -117,7 +120,7 @@ export function useSwingRecheck(
   React.useEffect(() => {
     if (!key || !url || !marks) return;
     let stop = false;
-    recheckMarks(url, marks, () => stop)
+    recheckMarks(url, marks, slow, () => stop)
       .then((recheck) => {
         if (!stop && recheck) {
           setResult({ key, state: { status: "done", recheck } });
@@ -129,7 +132,7 @@ export function useSwingRecheck(
     return () => {
       stop = true;
     };
-    // key carries url and every mark.
+    // key carries url, every mark and slow.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 

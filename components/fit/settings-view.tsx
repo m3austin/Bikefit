@@ -27,6 +27,7 @@ import {
   getProfile,
   hasAnyData,
   isPersistenceAvailable,
+  listAnalyses,
   listSavedFits,
   mergeData,
   replaceData,
@@ -86,10 +87,12 @@ export function SettingsView() {
   const handleExport = React.useCallback(async () => {
     const fits = await listSavedFits();
     const profile = (await getProfile()) ?? null;
+    const analyses = await listAnalyses();
     const backup = buildBackup({
       settings: { units: unit, theme },
       profile,
       fits,
+      analyses,
       exportedAt: new Date().toISOString(),
     });
     const blob = new Blob([JSON.stringify(backup, null, 2)], {
@@ -103,7 +106,7 @@ export function SettingsView() {
     URL.revokeObjectURL(url);
     toast({
       title: "Backup downloaded",
-      description: `${fits.length} saved ${fits.length === 1 ? "fit" : "fits"} exported.`,
+      description: `${fits.length} saved ${fits.length === 1 ? "fit" : "fits"} and ${analyses.length} video ${analyses.length === 1 ? "result" : "results"} exported.`,
     });
   }, [unit, theme, toast]);
 
@@ -112,6 +115,7 @@ export function SettingsView() {
       const payload = {
         fits: data.fits,
         profile: data.profile ?? undefined,
+        analyses: data.analyses,
       };
       if (mode === "replace") await replaceData(payload);
       else await mergeData(payload);
@@ -119,7 +123,7 @@ export function SettingsView() {
       setPendingImport(null);
       toast({
         title: mode === "replace" ? "Backup restored" : "Backup imported",
-        description: `${data.fits.length} ${data.fits.length === 1 ? "fit" : "fits"} imported.`,
+        description: `${data.fits.length} ${data.fits.length === 1 ? "fit" : "fits"} and ${data.analyses.length} video ${data.analyses.length === 1 ? "result" : "results"} imported.`,
       });
     },
     [applySettings, toast],
@@ -255,7 +259,7 @@ export function SettingsView() {
 
       <Section
         title="Erase everything"
-        description="Permanently delete all fits, your profile, and settings on this device. This cannot be undone."
+        description="Permanently delete all fits, saved video results, your profile, and settings on this device. This cannot be undone."
       >
         <div className="flex flex-col gap-3">
           <label htmlFor="erase-confirm" className="text-sm text-ink-muted">
@@ -323,7 +327,7 @@ export function SettingsView() {
         open={replaceConfirmOpen}
         onOpenChange={setReplaceConfirmOpen}
         title="Replace all local data?"
-        description="This deletes every fit on this device and replaces them with the backup. This cannot be undone."
+        description="This deletes every fit on this device and replaces them with the backup. Video results are replaced only if the backup has some. This cannot be undone."
         confirmLabel="Replace everything"
         onConfirm={() => {
           setReplaceConfirmOpen(false);
