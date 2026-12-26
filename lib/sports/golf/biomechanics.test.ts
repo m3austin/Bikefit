@@ -282,6 +282,52 @@ describe("detectSwingPhases", () => {
     expect(t(detection.phases.impactIdx)).toBeLessThan(1900);
   });
 
+  it("finds the swing when something faster happens after it", () => {
+    // Real footage: the golfer walks off, one wrist drops out of view, and the
+    // tracked hands jump sideways faster than the swing itself.
+    const frames = wristPathFrames([
+      { tMs: 0, x: 0.62, y: 0.72 },
+      { tMs: 1000, x: 0.62, y: 0.72 },
+      { tMs: 1750, x: 0.4, y: 0.3 },
+      { tMs: 1900, x: 0.4, y: 0.3 },
+      { tMs: 2150, x: 0.63, y: 0.74 },
+      { tMs: 2550, x: 0.45, y: 0.3 },
+      { tMs: 3500, x: 0.5, y: 0.7 },
+      { tMs: 7000, x: 0.3, y: 0.7 },
+      { tMs: 7100, x: 0.7, y: 0.7 }, // 4 units a second; the downswing is 2
+      { tMs: 9000, x: 0.7, y: 0.7 },
+    ]);
+    const samples = toSamples(frames);
+    const detection = detectSwingPhases(samples);
+    expect(detection.ok).toBe(true);
+    if (!detection.ok) return;
+    const t = (i: number) => samples[i]?.tMs ?? NaN;
+    expect(Math.abs(t(detection.phases.topIdx) - 1825)).toBeLessThan(120);
+    expect(Math.abs(t(detection.phases.impactIdx) - 2150)).toBeLessThan(80);
+  });
+
+  it("marks the takeaway where the hands start, not where they have got to", () => {
+    // Down the line the hands creep at first: 0.012 in 130 ms, under both the
+    // displacement threshold (0.0144 here) and the stillness speed.
+    const frames = wristPathFrames([
+      { tMs: 0, x: 0.62, y: 0.72 },
+      { tMs: 1000, x: 0.62, y: 0.72 },
+      { tMs: 1133, x: 0.62, y: 0.708 },
+      { tMs: 1750, x: 0.4, y: 0.3 },
+      { tMs: 1900, x: 0.4, y: 0.3 },
+      { tMs: 2150, x: 0.63, y: 0.74 },
+      { tMs: 2550, x: 0.45, y: 0.3 },
+      { tMs: 3200, x: 0.45, y: 0.3 },
+    ]);
+    const samples = toSamples(frames);
+    const detection = detectSwingPhases(samples);
+    expect(detection.ok).toBe(true);
+    if (!detection.ok) return;
+    const { takeawayIdx, addressIdx } = detection.phases;
+    expect(Math.abs((samples[takeawayIdx]?.tMs ?? 0) - 1000)).toBeLessThan(50);
+    expect(addressIdx).toBeLessThanOrEqual(takeawayIdx);
+  });
+
   it("fails plainly when there is no swing", () => {
     const still = syntheticSwing().map((f, i) => ({
       tMs: i * (1000 / 30),

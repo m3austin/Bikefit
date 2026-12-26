@@ -142,18 +142,32 @@ const JOINT_GROUPS: ReadonlyArray<{ name: string; points: number[] }> = [
   { name: "ankles", points: [LANDMARK.LEFT_ANKLE, LANDMARK.RIGHT_ANKLE] },
 ];
 
+function pointVisible(frame: PoseFrame, i: number): boolean {
+  const lm = frame[i];
+  return (
+    lm !== undefined &&
+    (lm.visibility ?? 0) >= SWING_CHECKS.minVisibility &&
+    lm.x >= 0 &&
+    lm.x <= 1 &&
+    lm.y >= 0 &&
+    lm.y <= 1
+  );
+}
+
 function clearlyVisible(frame: PoseFrame, points: readonly number[]): boolean {
-  return points.every((i) => {
-    const lm = frame[i];
-    return (
-      lm !== undefined &&
-      (lm.visibility ?? 0) >= SWING_CHECKS.minVisibility &&
-      lm.x >= 0 &&
-      lm.x <= 1 &&
-      lm.y >= 0 &&
-      lm.y <= 1
-    );
-  });
+  return points.every((i) => pointVisible(frame, i));
+}
+
+/** From behind, one foot passes in front of the other through impact, and no
+ * reading in that view needs both. Everything else must show both sides. */
+function groupVisible(
+  frame: PoseFrame,
+  group: (typeof JOINT_GROUPS)[number],
+  view: SwingView,
+): boolean {
+  return view === "dtl" && group.name === "ankles"
+    ? group.points.some((i) => pointVisible(frame, i))
+    : clearlyVisible(frame, group.points);
 }
 
 /** Nose to lower ankle, as a fraction of the picture height. */
@@ -340,8 +354,8 @@ export function checkSwing(
       .filter((f): f is PoseFrame => f !== null);
     for (const g of JOINT_GROUPS) {
       if (
-        !clearlyVisible(frame, g.points) ||
-        !nearby.some((f) => clearlyVisible(f, g.points))
+        !groupVisible(frame, g, view) ||
+        !nearby.some((f) => groupVisible(f, g, view))
       ) {
         hiddenJoints.add(g.name);
         hiddenAt.add(id);

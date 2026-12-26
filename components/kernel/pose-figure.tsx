@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import type { AngleHighlight } from "@/lib/kernel/keyframes";
+import type { AngleHighlight, PictureCrop } from "@/lib/kernel/keyframes";
 import { landmarkPoint } from "@/lib/kernel/keyframes";
 import type { ScoreTone } from "@/lib/kernel/scoring";
 import { POSE_CONNECTIONS, type PoseFrame } from "@/lib/pose-model";
@@ -47,10 +47,13 @@ function toneColor(tone: ScoreTone, t: Tokens): string {
   return t.accent;
 }
 
+const WHOLE_PICTURE: PictureCrop = { x: 0, y: 0, w: 1, h: 1 };
+
 export function PoseFigure({
   landmarks,
   highlights,
   frame,
+  crop = WHOLE_PICTURE,
   width = 320,
   height = 320,
   className,
@@ -59,6 +62,8 @@ export function PoseFigure({
   highlights: readonly AngleHighlight[];
   /** Optional captured video still to sit behind the figure. */
   frame?: CanvasImageSource | null;
+  /** The part of the picture to show; the whole of it by default. */
+  crop?: PictureCrop;
   width?: number;
   height?: number;
   className?: string;
@@ -77,6 +82,9 @@ export function PoseFigure({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const t = readTokens(canvas);
 
+    const px = (x: number) => ((x - crop.x) / crop.w) * width;
+    const py = (y: number) => ((y - crop.y) / crop.h) * height;
+
     // Backdrop: the captured frame (dimmed) or a plain surface.
     ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = t.surface;
@@ -84,7 +92,7 @@ export function PoseFigure({
     if (frame) {
       try {
         ctx.globalAlpha = 0.55;
-        ctx.drawImage(frame, 0, 0, width, height);
+        ctx.drawImage(frame, px(0), py(0), width / crop.w, height / crop.h);
         ctx.globalAlpha = 1;
         // Darken slightly so the figure reads on top.
         ctx.fillStyle = "rgba(0,0,0,0.28)";
@@ -93,9 +101,6 @@ export function PoseFigure({
         // A tainted or not-ready frame just leaves the plain backdrop.
       }
     }
-
-    const px = (x: number) => x * width;
-    const py = (y: number) => y * height;
 
     // Skeleton bones.
     ctx.lineWidth = 3;
@@ -176,7 +181,7 @@ export function PoseFigure({
       ctx.textBaseline = "middle";
       ctx.fillText(text, lx + padX, ly + chipH / 2 + 0.5);
     }
-  }, [landmarks, highlights, frame, width, height]);
+  }, [landmarks, highlights, frame, crop, width, height]);
 
   return (
     <canvas

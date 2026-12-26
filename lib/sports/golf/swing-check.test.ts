@@ -197,6 +197,19 @@ describe("clip checks", () => {
     );
   });
 
+  it("accepts one foot hiding the other from behind, not face on", () => {
+    const r = recheck();
+    const hide = (frame?: PoseFrame) => {
+      const ankle = frame?.[LANDMARK.LEFT_ANKLE];
+      if (frame && ankle) {
+        frame[LANDMARK.LEFT_ANKLE] = { ...ankle, visibility: 0.2 };
+      }
+    };
+    [r.impact.at, ...r.impact.nearby].forEach((poses) => hide(poses[0]));
+    expect(ids(r, "dtl")).toEqual([]);
+    expect(ids(r, "face")).toEqual(["hidden-joints"]);
+  });
+
   it("needs a neighbouring frame to agree that a joint is visible", () => {
     const r = recheck();
     r.top.nearby = [[golfer({ visibility: 0.2 })], []];
