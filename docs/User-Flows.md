@@ -417,6 +417,12 @@ flowchart TD
     D -->|Head hidden| D1[Step a frame either way]
     D1 --> D
     D --> E[Path over the frame and as a drawing]
+    E --> L{Clip goes on past impact?}
+    L -- Yes --> L1[Offer the finish frame, optional fourth tap]
+    L1 -->|Tapped| L2[Follow-through added]
+    L2 --> E
+    E -->|Play swing, slow or real speed| M[Line grows behind the club head]
+    M -->|End, Pause, or a press on the picture| E
     E --> F{Any guesses?}
     F -- Yes --> F1[Go to the least sure frame]
     F1 --> G
@@ -437,7 +443,12 @@ flowchart TD
   Removing or changing the clip drops them, and so does Analyze again.
 - The captured stretch is fixed when tracing starts, so moving a mark keeps the taps.
 - Solid line: fairly sure. Dashed: a guess. The downswing is thicker than the
-  backswing and a different color. The path runs from the first tap to the last.
+  backswing and a different color, and the follow-through has its own. The path
+  runs from the first tap to the last, so without a finish tap it ends at impact.
+- For impact, the app offers the frame where something moves through the first
+  tapped spot, since the mark can be a frame or two off.
+- Playing shows the frames already read, so nothing is loaded again. A press on
+  the picture while it plays stops it and places nothing.
 - Touch shows a magnifier above the finger; the point lands on lift, and
   lifting outside the picture places nothing. A keyboard
   moves a crosshair with the arrow keys and places with Enter or Space.

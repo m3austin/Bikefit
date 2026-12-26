@@ -9,6 +9,8 @@ import {
   clubWindow,
   compareWayDown,
   fineTimes,
+  finishFrame,
+  followTimes,
   frameAt,
   guesses,
   leastSure,
@@ -19,6 +21,7 @@ import {
   regionPose,
   sampleTimes,
   shownPath,
+  strikeFrame,
   torsoLength,
   traceClub,
 } from "@/lib/sports/golf/club-path";
@@ -127,6 +130,46 @@ describe("window and sampling", () => {
     );
   });
 
+  it("samples the follow-through after the window, and only inside the clip", () => {
+    const window = clubWindow({ takeaway: 1000, impact: 2000 }, 9000, 1);
+    const times = followTimes(window, 2000, 9000, 1);
+    expect(times).toHaveLength(18);
+    expect(times[0]).toBeCloseTo(2133.3, 0);
+    expect(times.at(-1)).toBeLessThanOrEqual(2700);
+    expect(Math.max(...followTimes(window, 2000, 2300, 1))).toBeLessThanOrEqual(2300);
+    expect(followTimes(clubWindow({ takeaway: 1000, impact: 2000 }, 2050, 1), 2000, 2050, 1)).toEqual([]);
+    const slow = clubWindow({ takeaway: 4000, impact: 8000 }, 36000, 4);
+    expect(followTimes(slow, 8000, 36000, 4)).toEqual(times.map((t) => expect.closeTo(t * 4)));
+  });
+
+  it("offers the frame where the club passes its starting spot", () => {
+    const start = { x: 100, y: 100 };
+    const frame = (tMs: number, spots: [x: number, motion: number][]) => ({
+      tMs,
+      pivot: null,
+      candidates: spots.map(([x, motion]) => ({ x, y: 100, motion, color: [0, 0, 0] as const, beyond: 0 })),
+    });
+    const frames = [
+      frame(1000, [[100, 90]]),
+      frame(2000, [[300, 80]]),
+      frame(2033, [[300, 80], [110, 6]]),
+      frame(2066, [[120, 50], [90, 40]]),
+      frame(2100, [[250, 80]]),
+    ];
+    expect(strikeFrame(frames, start, 2000, 100, 1)).toBe(3);
+    expect(strikeFrame(frames, start, 2000, 10, 1)).toBeNull();
+    expect(strikeFrame(frames, start, 500, 100, 1)).toBeNull();
+    expect(strikeFrame(frames, start, 1500, 100, 4)).toBe(0);
+  });
+
+  it("offers a finish only when the clip holds a follow-through", () => {
+    const until = (end: number) =>
+      Array.from({ length: end / 100 + 1 }, (_, i) => ({ fromMs: i * 100 }));
+    expect(finishFrame(until(3000), 2000, 1)).toBe(24);
+    expect(finishFrame(until(2300), 2000, 1)).toBe(23);
+    expect(finishFrame(until(2200), 2000, 1)).toBeNull();
+  });
+
   it("finds the frame on screen for a 30 fps clip sampled at 60 Hz", () => {
     // Repeated pictures were dropped, so each frame keeps its first sample time.
     const step = 1000 / 60;
@@ -208,7 +251,7 @@ describe("reading the path", () => {
   ];
 
   it("draws only between the first and last tap, split by phase and certainty", () => {
-    const shown = shownPath(path, 40);
+    const shown = shownPath(path, 40, 100);
     expect(shown.points.map((p) => p.tMs)).toEqual([10, 20, 30, 40, 50, 60]);
     expect(
       shown.runs.map((r) => [r.phase, r.solid, r.points.map((p) => p.tMs)]),
@@ -217,19 +260,26 @@ describe("reading the path", () => {
       ["back", false, [20, 30, 40]],
       ["down", false, [40, 50, 60]],
     ]);
-    expect(shownPath([point(0, "sure")], 40).runs).toEqual([]);
+    expect(shownPath([point(0, "sure")], 40, 100).runs).toEqual([]);
   });
 
-  it("lists the guesses between the marks", () => {
-    const at = (impact: number) =>
-      guesses(path, { takeaway: 10, impact }).map((p) => p.tMs);
-    expect(at(60)).toEqual([30, 50]);
-    expect(at(40)).toEqual([30]);
-    expect(at(20)).toEqual([]);
+  it("splits off the follow-through after impact", () => {
+    const { runs } = shownPath(path, 20, 40);
+    expect(runs.map((r) => [r.phase, r.points.map((p) => p.tMs)])).toEqual([
+      ["back", [10, 20]],
+      ["down", [20, 30, 40]],
+      ["through", [40, 50, 60]],
+    ]);
+  });
+
+  it("lists the guesses from takeaway on", () => {
+    const from = (takeaway: number) => guesses(path, takeaway).map((p) => p.tMs);
+    expect(from(10)).toEqual([30, 50]);
+    expect(from(40)).toEqual([50]);
   });
 
   it("picks the weakest guess other than the frame on screen", () => {
-    const guessed = guesses(path, { takeaway: 10, impact: 60 });
+    const guessed = guesses(path, 10);
     expect(leastSure(guessed, 1)?.tMs).toBe(50);
     expect(leastSure(guessed, 5)?.tMs).toBe(30);
     expect(leastSure(guessed.slice(1), 5)).toBeNull();
@@ -245,9 +295,10 @@ describe("reading the path", () => {
       point(50, "estimate", 0),
       point(60, "sure", 80),
     ];
-    expect(closestReturn(swing, 10, 30, 100)?.tMs).toBe(40);
-    expect(closestReturn(swing, 10, 30, 50)).toBeNull();
-    expect(closestReturn([], 10, 30, 100)).toBeNull();
+    expect(closestReturn(swing, 10, 30, 90, 100)?.tMs).toBe(40);
+    expect(closestReturn(swing, 10, 30, 35, 100)).toBeNull();
+    expect(closestReturn(swing, 10, 30, 90, 50)).toBeNull();
+    expect(closestReturn([], 10, 30, 90, 100)).toBeNull();
   });
 
   it("finds a return that comes after the last tap", () => {
@@ -257,7 +308,7 @@ describe("reading the path", () => {
       point(40, "tapped", 90),
       point(50, "sure", 2),
     ];
-    expect(closestReturn(early, 10, 30, 100)?.tMs).toBe(50);
+    expect(closestReturn(early, 10, 30, 90, 100)?.tMs).toBe(50);
   });
 });
 

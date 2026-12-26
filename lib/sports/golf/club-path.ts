@@ -20,6 +20,13 @@ import { LANDMARK, type PoseFrame } from "@/lib/pose-model";
 export const CLUB_PATH = {
   /** PLACEHOLDER: time kept before the takeaway and after impact. */
   padMs: 100,
+  /** PLACEHOLDER: time kept after impact for the follow-through, and the step
+   * it is sampled at. */
+  followMs: 700,
+  followStepMs: 1000 / 30,
+  /** PLACEHOLDER: time from impact to the finish, where the club stops going
+   * round. Only the first frame offered; the golfer steps from there. */
+  finishMs: 400,
   /** PLACEHOLDER: sampling step, one sample of a 60 fps clip. */
   stepMs: 1000 / 60,
   /** PLACEHOLDER: most samples in the window, to bound memory and time. */
@@ -34,7 +41,8 @@ export const CLUB_PATH = {
     [4, 2],
     [8, 2],
   ],
-  /** PLACEHOLDER: most pictures kept at once, to bound memory. */
+  /** PLACEHOLDER: most pictures kept at once up to just after impact, to bound
+   * memory. The follow-through adds at most 18. */
   maxFrames: 120,
   /** PLACEHOLDER: fine samples looked at just before impact, and how many of
    * them must show a new picture for the clip to have fine frames. A 60 fps
@@ -52,6 +60,9 @@ export const CLUB_PATH = {
   /** PLACEHOLDER: how near its starting spot the club head must come back to
    * count as returned, in torso lengths. */
   returnRadius: 0.35,
+  /** PLACEHOLDER: how far either side of the impact mark to look for the frame
+   * where the club head passes its starting spot. */
+  strikeMs: 150,
   /** PLACEHOLDER: smallest gap from the impact mark worth mentioning. */
   impactGapMs: 20,
   /** PLACEHOLDER: how far past the captured frames a mark may sit, about one
@@ -96,6 +107,66 @@ export function sampleTimes(
   return Array.from({ length: count + 2 }, (_, i) =>
     Math.min(clipEndMs, Math.max(0, window.fromMs + (i - 1) * step)),
   );
+}
+
+/** Times to seek to after the window, through the follow-through. */
+export function followTimes(
+  window: ClubWindow,
+  impactMs: number,
+  clipEndMs: number,
+  slow: number,
+): number[] {
+  const end = Math.min(clipEndMs, impactMs + CLUB_PATH.followMs * slow);
+  const step = CLUB_PATH.followStepMs * slow;
+  const count = Math.max(0, Math.floor((end - window.toMs) / step + 1e-6));
+  return Array.from({ length: count }, (_, i) => window.toMs + (i + 1) * step);
+}
+
+/** The frame to offer for the finish, or null when the clip stops too soon
+ * after impact to hold a follow-through. */
+export function finishFrame(
+  frames: ReadonlyArray<{ fromMs: number }>,
+  impactMs: number,
+  slow: number,
+): number | null {
+  const at = frameAt(frames, impactMs + CLUB_PATH.finishMs * slow);
+  return isFollowThrough(frames[at]?.fromMs ?? 0, impactMs, slow) ? at : null;
+}
+
+/** The frame near the impact mark where something moves fastest through the spot
+ * the club head started from, or null when nothing does. */
+export function strikeFrame(
+  frames: readonly PathFrame[],
+  start: Point2,
+  impactMs: number,
+  bodyScale: number,
+  slow: number,
+): number | null {
+  const near = CLUB_PATH.returnRadius * bodyScale;
+  let best: number | null = null;
+  let fastest = 0;
+  frames.forEach((f, i) => {
+    if (Math.abs(f.tMs - impactMs) > CLUB_PATH.strikeMs * slow) return;
+    for (const c of f.candidates) {
+      if (
+        c.motion > fastest &&
+        Math.hypot(c.x - start.x, c.y - start.y) <= near
+      ) {
+        fastest = c.motion;
+        best = i;
+      }
+    }
+  });
+  return best;
+}
+
+/** Far enough past impact to be the follow-through, not the strike. */
+export function isFollowThrough(
+  tMs: number,
+  impactMs: number,
+  slow: number,
+): boolean {
+  return tMs > impactMs + 2 * CLUB_PATH.padMs * slow;
 }
 
 /** Times that show whether the clip has more than 60 real frames a second. */
@@ -225,7 +296,7 @@ export function pivotOf(pose: ReadonlyArray<Point2 | null>): Point2 | null {
 }
 
 export type PathRun = {
-  phase: "back" | "down";
+  phase: "back" | "down" | "through";
   /** False when either end of a step in the run is a guess. */
   solid: boolean;
   points: PathPoint[];
@@ -237,6 +308,7 @@ export type PathRun = {
 export function shownPath(
   path: readonly PathPoint[],
   topMs: number,
+  impactMs: number,
 ): { points: PathPoint[]; runs: PathRun[] } {
   const known = (p: PathPoint) => p.kind !== "estimate";
   const tapped = (p: PathPoint) => p.kind === "tapped";
@@ -248,7 +320,8 @@ export function shownPath(
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1]!;
     const b = points[i]!;
-    const phase = b.tMs <= topMs + 1 ? "back" : "down";
+    const phase =
+      b.tMs <= topMs + 1 ? "back" : b.tMs <= impactMs + 1 ? "down" : "through";
     const solid = known(a) && known(b);
     const run = runs[runs.length - 1];
     if (run && run.phase === phase && run.solid === solid) run.points.push(b);
@@ -257,17 +330,12 @@ export function shownPath(
   return { points, runs };
 }
 
-/** The guesses between takeaway and impact, inside what is drawn. */
+/** The guesses from takeaway on, among the points that are drawn. */
 export function guesses(
-  path: readonly PathPoint[],
-  marks: { takeaway: number; impact: number },
+  points: readonly PathPoint[],
+  takeawayMs: number,
 ): PathPoint[] {
-  return shownPath(path, 0).points.filter(
-    (p) =>
-      p.kind === "estimate" &&
-      p.tMs >= marks.takeaway &&
-      p.tMs <= marks.impact,
-  );
+  return points.filter((p) => p.kind === "estimate" && p.tMs >= takeawayMs);
 }
 
 /** The weakest guess, other than the frame already on screen: the head may be
@@ -302,12 +370,13 @@ export function marksMissing(
   );
 }
 
-/** After the top, the sure point nearest to where the club head was at
- * takeaway; null when it never comes back close. */
+/** From the top to `untilMs`, the sure point nearest to where the club head was
+ * at takeaway; null when it never comes back close. */
 export function closestReturn(
   path: readonly PathPoint[],
   takeawayMs: number,
   topMs: number,
+  untilMs: number,
   bodyScale: number,
 ): PathPoint | null {
   const gap = (p: PathPoint) => Math.abs(p.tMs - takeawayMs);
@@ -319,7 +388,7 @@ export function closestReturn(
   let best: PathPoint | null = null;
   let bestDistance = CLUB_PATH.returnRadius * bodyScale;
   for (const p of path) {
-    if (p.tMs <= topMs || p.kind === "estimate") continue;
+    if (p.tMs <= topMs || p.tMs > untilMs || p.kind === "estimate") continue;
     const d = Math.hypot(p.x - start.x, p.y - start.y);
     if (d <= bestDistance) {
       best = p;
