@@ -19,11 +19,16 @@ import { useSwingRecheck } from "@/components/golf/use-swing-recheck";
 import type { TimedFrame } from "@/lib/kernel/tracking";
 import {
   buildSwingReport,
+  type MarkId,
   type SwingMarks,
   type SwingReport,
   type SwingView,
 } from "@/lib/sports/golf/biomechanics";
-import { checkSwing, completeMarks } from "@/lib/sports/golf/swing-check";
+import {
+  checkSwing,
+  completeMarks,
+  placeMark,
+} from "@/lib/sports/golf/swing-check";
 
 /*
  * GolfFit swing video analysis: a down-the-line view and a face-on view,
@@ -148,6 +153,10 @@ function useSwingView(view: SwingView) {
       ? checkSwing(complete, recheck.recheck, cap.aspect, view)
       : null;
 
+  const setMark = (id: MarkId, tMs: number) => {
+    if (placeMark(marks, id, tMs).ok) setPlaced({ ...placed, [id]: tMs });
+  };
+
   const result: SwingViewResult | null =
     report && cap && slot
       ? {
@@ -157,6 +166,7 @@ function useSwingView(view: SwingView) {
           frames: cap.frames,
           aspect: cap.aspect,
           url: slot.url,
+          setMark,
         }
       : null;
 

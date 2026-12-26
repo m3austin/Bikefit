@@ -36,6 +36,12 @@ function Slider({
       {values.map((_, i) => (
         <SliderPrimitive.Thumb
           key={i}
+          // The thumb is what takes focus, so it needs the name. Radix names
+          // the two ends of a range itself.
+          aria-label={values.length === 1 ? props["aria-label"] : undefined}
+          aria-valuetext={
+            values.length === 1 ? props["aria-valuetext"] : undefined
+          }
           className="block size-5 rounded-full border-2 border-accent bg-surface shadow-[var(--shadow-overlay)] transition-colors disabled:pointer-events-none disabled:opacity-50"
         />
       ))}

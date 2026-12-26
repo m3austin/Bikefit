@@ -28,7 +28,7 @@ export type RecheckState =
   | { status: "failed" }
   | { status: "done"; recheck: SwingRecheck };
 
-function loadVideo(url: string): Promise<HTMLVideoElement> {
+export function loadVideo(url: string): Promise<HTMLVideoElement> {
   return new Promise((resolve, reject) => {
     const video = document.createElement("video");
     video.muted = true;
