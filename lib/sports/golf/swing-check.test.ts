@@ -12,6 +12,7 @@ import {
   checkSwing,
   completeMarks,
   measureHipShift,
+  measureHipsToBall,
   placeMark,
   SWING_CHECKS,
   torsoTiltDeg,
@@ -161,6 +162,62 @@ describe("hip shift", () => {
   });
 });
 
+describe("hips toward the ball", () => {
+  /** From behind: hands hang `reach` picture widths from the hips. The body is
+   * 0.65 tall, so 0.0325 across is 5 percent. */
+  const behind = (reach: number, impactHipX: number) => {
+    const r = recheck({ impact: { hipX: impactHipX } });
+    for (const d of [r.takeaway, r.top, r.impact]) {
+      for (const [f] of [d.at, ...d.nearby]) {
+        for (const i of [LANDMARK.LEFT_WRIST, LANDMARK.RIGHT_WRIST]) {
+          f![i] = { ...f![i]!, x: 0.5 + reach };
+        }
+      }
+    }
+    return r;
+  };
+  const hide = (frame: PoseFrame | undefined, i: number) => {
+    frame![i] = { ...frame![i]!, visibility: 0.2 };
+  };
+
+  it("signs the move by where the hands hang, for either hand", () => {
+    const right = measureHipsToBall(behind(0.1, 0.5325), 1);
+    expect(right?.pct).toBeCloseTo(5);
+    expect(right?.direction).toBe("toward");
+    expect(measureHipsToBall(behind(-0.1, 0.4675), 1)?.direction).toBe("toward");
+    expect(measureHipsToBall(behind(-0.1, 0.5325), 1)?.direction).toBe("away");
+  });
+
+  it("treats a move the size of tracking noise as none", () => {
+    expect(measureHipsToBall(behind(0.1, 0.51), 1)?.direction).toBe("none");
+  });
+
+  it("measures over the same foot when the other is hidden at impact", () => {
+    const r = behind(0.1, 0.5325);
+    [r.impact.at, ...r.impact.nearby].forEach(([f]) =>
+      hide(f, LANDMARK.LEFT_ANKLE),
+    );
+    expect(measureHipsToBall(r, 1)?.pct).toBeCloseTo(5);
+    [r.impact.at, ...r.impact.nearby].forEach(([f]) =>
+      hide(f, LANDMARK.RIGHT_ANKLE),
+    );
+    expect(measureHipsToBall(r, 1)).toBeNull();
+  });
+
+  it("refuses when the ball side or a joint is unclear", () => {
+    expect(measureHipsToBall(behind(0.01, 0.5325), 1)).toBeNull();
+    const r = behind(0.1, 0.5325);
+    hide(r.takeaway.at[0], LANDMARK.LEFT_HIP);
+    expect(measureHipsToBall(r, 1)).toBeNull();
+  });
+
+  it("belongs to the down-the-line view only", () => {
+    const r = behind(0.1, 0.5325);
+    expect(checkSwing(MARKS, r, 1, "dtl").hipsToBall).not.toBeNull();
+    expect(checkSwing(MARKS, r, 1, "face").hipsToBall).toBeNull();
+  });
+});
+
 describe("clip checks", () => {
   it("passes a clean swing and reads the posture change with its sign", () => {
     const c = checkSwing(
@@ -239,6 +296,18 @@ describe("clip checks", () => {
     const [issue] = checkSwing(slow, recheck(), 1, "dtl").issues;
     expect(issue?.id).toBe("slow-motion");
     expect(issue?.affects).toBe("tempo");
+  });
+
+  it("flags a clip known to be slowed, and a long downswing in real time", () => {
+    const issues = (marks: SwingMarks, slow: number) =>
+      checkSwing(marks, recheck(), 1, "dtl", slow).issues.map((i) => [
+        i.id,
+        i.affects,
+      ]);
+    expect(issues(MARKS, 1)).toEqual([]);
+    expect(issues({ takeaway: 0, top: 3600, impact: 4800 }, 4)).toEqual([
+      ["slow-motion", "tempo"],
+    ]);
   });
 
   it("flags posture readings that disagree by more than the limit", () => {

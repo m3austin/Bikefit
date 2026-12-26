@@ -8,7 +8,7 @@ import { KeyFrameFilmstrip } from "@/components/kernel/key-frame-filmstrip";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { formatDeg, formatPct } from "@/lib/format";
 import { evidenceFrames, TIP_EVIDENCE } from "@/lib/sports/golf/evidence";
-import type { HipShift } from "@/lib/sports/golf/swing-check";
+import type { HipShift, HipsToBall } from "@/lib/sports/golf/swing-check";
 
 /*
  * The parts of a GolfFit result that are shown but not scored: the frames and
@@ -138,6 +138,30 @@ function HipShiftReading({ shift }: { shift: HipShift }) {
   );
 }
 
+const HIPS_TO_BALL: Record<HipsToBall["direction"], string> = {
+  none: "Your hips stayed about as far from the ball as they started.",
+  toward:
+    "Of your height, toward the ball. Coaches call a large move this way early extension.",
+  away: "Of your height, away from the ball.",
+};
+
+function HipsToBallReading({ hips }: { hips: HipsToBall }) {
+  return (
+    <Reading
+      label="Hips toward the ball, takeaway to impact"
+      value={hips.direction === "none" ? "Almost none" : formatPct(hips.pct)}
+    >
+      <p>
+        {HIPS_TO_BALL[hips.direction]} Measured over your feet, on screen.
+        Compare it with a swing you struck well, filmed from the same spot.
+      </p>
+      <p>
+        <Cite id="martin-2026" />
+      </p>
+    </Reading>
+  );
+}
+
 export function SwingReadings({
   dtl,
   face,
@@ -158,9 +182,16 @@ export function SwingReadings({
   const posture = dtl?.check;
   const change = posture?.tiltChangeDeg ?? null;
   const hipShift = face?.check?.hipShift ?? null;
+  const hipsToBall = posture?.hipsToBall ?? null;
   const checking = [dtl, face].some((v) => v?.recheckStatus === "running");
 
-  if (timeAtTopMs === null && change === null && !hipShift && !checking) {
+  if (
+    timeAtTopMs === null &&
+    change === null &&
+    !hipShift &&
+    !hipsToBall &&
+    !checking
+  ) {
     return null;
   }
 
@@ -208,6 +239,7 @@ export function SwingReadings({
             </p>
           </Reading>
         ) : null}
+        {hipsToBall ? <HipsToBallReading hips={hipsToBall} /> : null}
         {hipShift ? <HipShiftReading shift={hipShift} /> : null}
       </div>
       {checking ? (

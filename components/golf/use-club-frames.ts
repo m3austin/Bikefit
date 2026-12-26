@@ -15,8 +15,10 @@ import type { TimedFrame } from "@/lib/kernel/tracking";
 import {
   CLUB_PATH,
   clubWindow,
+  fineTimes,
   pictureRegion,
   pivotOf,
+  probeTimes,
   regionPose,
   sampleTimes,
   torsoLength,
@@ -61,6 +63,7 @@ async function captureSwing(
   marks: ClubMarks,
   poses: readonly TimedFrame[],
   aspect: number,
+  slow: number,
   signal: AbortSignal,
   onProgress: (progress: number) => void,
 ): Promise<ClubCapture | null> {
@@ -68,7 +71,7 @@ async function captureSwing(
   try {
     if (signal.aborted) return null;
     const clipEndMs = video.duration * 1000;
-    const window_ = clubWindow(marks, clipEndMs);
+    const window_ = clubWindow(marks, clipEndMs, slow);
     const inWindow = poses
       .filter((f) => f.tMs >= window_.fromMs && f.tMs <= window_.toMs)
       .map((f) => f.frame);
@@ -91,20 +94,8 @@ async function captureSwing(
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("no canvas");
 
-    // The marks are sampled too, so each one finds exactly its own frame. An
-    // even grid still sets the times that speeds are worked out from.
-    const markTimes = [marks.takeaway, marks.top, marks.impact];
-    const times = [
-      ...sampleTimes(window_, clipEndMs).map((tMs) => ({ tMs, even: true })),
-      ...markTimes.map((tMs) => ({ tMs, even: false })),
-    ].sort((a, b) => a.tMs - b.tMs);
-    const kept: {
-      tMs: number;
-      fromMs: number;
-      even: boolean;
-      image: ImageData;
-    }[] = [];
-    for (const [i, { tMs, even }] of times.entries()) {
+    /** The picture on screen at a time; null when cancelled. */
+    const grab = async (tMs: number): Promise<ImageData | null> => {
       await seekTo(video, tMs / 1000, SEEK_TIMEOUT_MS);
       if (signal.aborted) return null;
       // Never read a stale frame as if it were this one.
@@ -120,9 +111,42 @@ async function captureSwing(
         width,
         height,
       );
-      const image = ctx.getImageData(0, 0, width, height);
+      return ctx.getImageData(0, 0, width, height);
+    };
+
+    // Most clips have at most 60 frames a second, and seeking between them
+    // would only find the same pictures again.
+    let changes = 0;
+    let before: ImageData | null = null;
+    for (const tMs of probeTimes(marks.impact, slow)) {
+      const image = await grab(tMs);
+      if (!image) return null;
+      if (before && !sameImage(before, image)) changes++;
+      before = image;
+    }
+    const grid =
+      changes >= CLUB_PATH.probeChanges
+        ? fineTimes(window_, marks, clipEndMs, slow)
+        : sampleTimes(window_, clipEndMs, slow);
+
+    // The marks are sampled too, so each one finds exactly its own frame. The
+    // grid still sets the times that speeds are worked out from.
+    const markTimes = [marks.takeaway, marks.top, marks.impact];
+    const times = [
+      ...grid.map((tMs) => ({ tMs, even: true })),
+      ...markTimes.map((tMs) => ({ tMs, even: false })),
+    ].sort((a, b) => a.tMs - b.tMs);
+    const kept: {
+      tMs: number;
+      fromMs: number;
+      even: boolean;
+      image: ImageData;
+    }[] = [];
+    for (const [i, { tMs, even }] of times.entries()) {
+      const image = await grab(tMs);
+      if (!image) return null;
       const last = kept[kept.length - 1];
-      // A clip below 60 fps shows the same frame twice.
+      // A clip with fewer frames than samples shows the same one twice.
       if (!last || !sameImage(last.image, image)) {
         kept.push({ tMs, fromMs: tMs, even, image });
       } else if (even && !last.even) {
@@ -170,6 +194,7 @@ export function useClubFrames(
   url: string,
   poses: readonly TimedFrame[],
   aspect: number,
+  slow: number,
 ) {
   const [state, setState] = React.useState<ClubFramesState>({
     status: "idle",
@@ -185,7 +210,7 @@ export function useClubFrames(
     run.current = controller;
     const { signal } = controller;
     setState({ status: "capturing", progress: 0 });
-    captureSwing(url, marks, poses, aspect, signal, (progress) => {
+    captureSwing(url, marks, poses, aspect, slow, signal, (progress) => {
       if (!signal.aborted) setState({ status: "capturing", progress });
     })
       .then((capture) => {

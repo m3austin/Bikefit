@@ -63,6 +63,32 @@ export type SavedMetric = {
   score: number;
 };
 
+/** Launch monitor numbers, stored as typed. */
+export type LaunchData = {
+  clubSpeedMph?: number;
+  ballSpeedMph?: number;
+  carryYd?: number;
+  spinRpm?: number;
+  clubPathDeg?: number;
+  faceAngleDeg?: number;
+  attackDeg?: number;
+};
+
+/**
+ * Which camera views an old golf "swing" row came from, read off the numbers it
+ * holds (lib/sports/golf/rules.ts extractMeasuredSwing): only face on gives the
+ * turns, hip slide and lead arm, only down the line gives the spine change, and
+ * tempo and head drift come from either. A row with just those two is taken as
+ * down the line, the view that was always required then.
+ */
+export function golfSwingVariant(
+  metricKeys: readonly string[],
+): "swing-dtl" | "swing-face" | "swing-both" {
+  const faceOnly = ["shoulderTurn", "hipTurn", "hipSlide", "leadArmAtTop"];
+  if (!metricKeys.some((k) => faceOnly.includes(k))) return "swing-dtl";
+  return metricKeys.includes("spineChange") ? "swing-both" : "swing-face";
+}
+
 /**
  * A saved video-analysis result for any sport. Only the numbers are stored,
  * on-device, never the video. Keyed by sport + variant (the like-for-like
@@ -70,6 +96,12 @@ export type SavedMetric = {
  * compared against the previous one of the same kind.
  */
 export type SavedAnalysis = {
+  /** The clip failed its checks, so these numbers are only a rough read. */
+  rough?: boolean;
+  /** Typed in by the golfer, never measured or scored. */
+  club?: string;
+  note?: string;
+  launch?: LaunchData;
   id: string;
   sport: string;
   variant: string;
@@ -117,6 +149,22 @@ async function makeDexie(): Promise<AppDb> {
   dexie.version(3).stores({
     analyses: "id, sport, createdAt",
   });
+  // v4 splits golf "swing" rows by camera view, so only like is compared.
+  dexie
+    .version(4)
+    .stores({})
+    .upgrade((tx) =>
+      tx
+        .table<SavedAnalysis>("analyses")
+        .toCollection()
+        .modify((row) => {
+          if (row.sport !== "golf" || row.variant !== "swing") return;
+          row.variant = golfSwingVariant(
+            // One odd row must not stop the upgrade, and with it every table.
+            (row.metrics ?? []).map((m) => m.key),
+          );
+        }),
+    );
   // Dexie exposes a table accessor per store; the AppDb interface narrows it.
   return dexie as unknown as AppDb;
 }
@@ -301,21 +349,48 @@ export async function putFit(fit: StoredFit): Promise<void> {
 
 /** Save a completed analysis. Auto-called after each analysis so the next one
  * of the same sport+variant can compare against it. Pass an earlier row's `id`
- * to replace it (the same clip, corrected) instead of adding another. */
+ * to replace it (the same clip, corrected) instead of adding another; what the
+ * golfer typed on it and its date are kept. */
 export async function saveAnalysis(
   record: Omit<SavedAnalysis, "id" | "createdAt">,
   id: string = crypto.randomUUID(),
 ): Promise<SavedAnalysis> {
+  const d = await db();
+  const existing = await d.analyses.get(id);
   const row: SavedAnalysis = {
+    ...existing,
     ...record,
     id,
-    createdAt: Date.now(),
+    createdAt: existing?.createdAt ?? Date.now(),
   };
-  await (await db()).analyses.put(row);
+  await d.analyses.put(row);
   return row;
 }
 
-/** The most recent saved analysis for a sport+variant, or undefined. Pass
+/** Set or clear what the golfer typed on a saved analysis. */
+export async function updateAnalysis(
+  id: string,
+  patch: Pick<SavedAnalysis, "club" | "note" | "launch">,
+): Promise<SavedAnalysis | undefined> {
+  const d = await db();
+  const existing = await d.analyses.get(id);
+  if (!existing) return undefined;
+  const updated: SavedAnalysis = { ...existing, ...patch };
+  await d.analyses.put(updated);
+  return updated;
+}
+
+export async function deleteAnalysis(id: string): Promise<void> {
+  await (await db()).analyses.delete(id);
+}
+
+/** Write an analysis exactly as given (used to restore after an undo). */
+export async function restoreAnalysis(row: SavedAnalysis): Promise<void> {
+  await (await db()).analyses.put(row);
+}
+
+/** The most recent saved analysis for a sport+variant that was not a rough
+ * read, or undefined. Pass
  * `beforeId` to exclude a just-saved row and get the one before it. */
 export async function latestAnalysis(
   sport: string,
@@ -325,16 +400,20 @@ export async function latestAnalysis(
   const all = await (await db()).analyses.toArray();
   return all
     .filter(
-      (a) => a.sport === sport && a.variant === variant && a.id !== beforeId,
+      (a) =>
+        a.sport === sport &&
+        a.variant === variant &&
+        a.id !== beforeId &&
+        !a.rough,
     )
     .sort((a, b) => b.createdAt - a.createdAt)[0];
 }
 
-/** Every saved analysis for a sport, newest first (for a future history view). */
-export async function listAnalyses(sport: string): Promise<SavedAnalysis[]> {
+/** Every saved analysis, or one sport's, newest first. */
+export async function listAnalyses(sport?: string): Promise<SavedAnalysis[]> {
   const all = await (await db()).analyses.toArray();
   return all
-    .filter((a) => a.sport === sport)
+    .filter((a) => sport === undefined || a.sport === sport)
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
@@ -380,13 +459,20 @@ export async function saveSettings(
 
 // --- Backup import / erase --------------------------------------------------
 
-/** Replace all fits and the profile (used by import "replace"). */
+/** Replace all fits and the profile (used by import "replace"). Saved
+ * analyses are replaced only when the backup has some, so an older backup never
+ * wipes the history. */
 export async function replaceData(params: {
   fits: StoredFit[];
   profile?: Profile;
+  analyses?: SavedAnalysis[];
 }): Promise<void> {
   const d = await db();
-  await d.transaction("rw", d.fits, d.profile, async () => {
+  await d.transaction("rw", d.fits, d.profile, d.analyses, async () => {
+    if (params.analyses?.length) {
+      await d.analyses.clear();
+      await d.analyses.bulkPut(params.analyses);
+    }
     await d.fits.clear();
     await d.profile.clear();
     if (params.fits.length) await d.fits.bulkPut(params.fits);
@@ -394,13 +480,16 @@ export async function replaceData(params: {
   });
 }
 
-/** Upsert fits and the profile without removing existing data (import "merge"). */
+/** Upsert fits, the profile and analyses without removing existing data
+ * (import "merge"). */
 export async function mergeData(params: {
   fits: StoredFit[];
   profile?: Profile;
+  analyses?: SavedAnalysis[];
 }): Promise<void> {
   const d = await db();
-  await d.transaction("rw", d.fits, d.profile, async () => {
+  await d.transaction("rw", d.fits, d.profile, d.analyses, async () => {
+    if (params.analyses?.length) await d.analyses.bulkPut(params.analyses);
     if (params.fits.length) await d.fits.bulkPut(params.fits);
     if (params.profile) await d.profile.put(params.profile);
   });
@@ -411,7 +500,7 @@ export async function hasAnyData(): Promise<boolean> {
   const d = await db();
   const fits = await d.fits.count();
   const profiles = await d.profile.count();
-  return fits > 0 || profiles > 0;
+  return fits > 0 || profiles > 0 || (await d.analyses.count()) > 0;
 }
 
 /** Wipe every table (erase everything, Flow 6). */

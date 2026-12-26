@@ -4,7 +4,14 @@
  * not match this schema is rejected and changes nothing on the device.
  */
 
-import type { AppSettings, Profile, StoredFit } from "@/lib/db";
+import type {
+  AppSettings,
+  LaunchData,
+  Profile,
+  SavedAnalysis,
+  SavedMetric,
+  StoredFit,
+} from "@/lib/db";
 
 export const BACKUP_APP = "bikefit";
 export const BACKUP_SCHEMA_VERSION = 1;
@@ -18,12 +25,15 @@ export type BackupFile = {
   settings: BackupSettings;
   profile: Profile | null;
   fits: StoredFit[];
+  /** Saved video analyses. Older backups have none. */
+  analyses: SavedAnalysis[];
 };
 
 export function buildBackup(params: {
   settings: BackupSettings;
   profile: Profile | null;
   fits: StoredFit[];
+  analyses?: SavedAnalysis[];
   exportedAt: string;
 }): BackupFile {
   return {
@@ -33,6 +43,7 @@ export function buildBackup(params: {
     settings: params.settings,
     profile: params.profile,
     fits: params.fits,
+    analyses: params.analyses ?? [],
   };
 }
 
@@ -54,6 +65,63 @@ function isValidFit(v: unknown): v is StoredFit {
   );
 }
 
+function isValidMetric(v: unknown): v is SavedMetric {
+  return (
+    isObject(v) &&
+    typeof v.key === "string" &&
+    typeof v.label === "string" &&
+    typeof v.value === "number" &&
+    typeof v.score === "number" &&
+    typeof v.verdict === "string" &&
+    isObject(v.target) &&
+    typeof v.target.unit === "string"
+  );
+}
+
+function isValidAnalysis(v: unknown): v is SavedAnalysis {
+  return (
+    isObject(v) &&
+    typeof v.id === "string" &&
+    typeof v.sport === "string" &&
+    typeof v.variant === "string" &&
+    (v.overall === null || typeof v.overall === "number") &&
+    Array.isArray(v.metrics) &&
+    v.metrics.every(isValidMetric)
+  );
+}
+
+const LAUNCH_KEYS: ReadonlyArray<keyof LaunchData> = [
+  "clubSpeedMph",
+  "ballSpeedMph",
+  "carryYd",
+  "spinRpm",
+  "clubPathDeg",
+  "faceAngleDeg",
+  "attackDeg",
+];
+
+/** Drop wrongly typed optional fields so a hand-edited row cannot break a page. */
+function cleanAnalysis(a: SavedAnalysis): SavedAnalysis {
+  const raw: Record<string, unknown> = isObject(a.launch) ? a.launch : {};
+  const launch: LaunchData = {};
+  for (const key of LAUNCH_KEYS) {
+    const value = raw[key];
+    if (typeof value === "number") launch[key] = value;
+  }
+  return {
+    id: a.id,
+    sport: a.sport,
+    variant: a.variant,
+    overall: a.overall,
+    metrics: a.metrics,
+    createdAt: typeof a.createdAt === "number" ? a.createdAt : 0,
+    rough: a.rough === true,
+    club: typeof a.club === "string" ? a.club : undefined,
+    note: typeof a.note === "string" ? a.note : undefined,
+    launch: Object.keys(launch).length ? launch : undefined,
+  };
+}
+
 /** Validate a parsed backup object. On any problem, returns a human message. */
 export function validateBackup(raw: unknown): ValidateResult {
   if (!isObject(raw)) {
@@ -71,6 +139,11 @@ export function validateBackup(raw: unknown): ValidateResult {
   }
   if (!Array.isArray(raw.fits) || !raw.fits.every(isValidFit)) {
     return { ok: false, error: "That backup is missing or has damaged fits." };
+  }
+
+  const analysesRaw = raw.analyses ?? [];
+  if (!Array.isArray(analysesRaw) || !analysesRaw.every(isValidAnalysis)) {
+    return { ok: false, error: "That backup has damaged video results." };
   }
 
   const settingsRaw = isObject(raw.settings) ? raw.settings : {};
@@ -102,6 +175,7 @@ export function validateBackup(raw: unknown): ValidateResult {
       settings,
       profile,
       fits,
+      analyses: analysesRaw.map(cleanAnalysis),
     },
   };
 }

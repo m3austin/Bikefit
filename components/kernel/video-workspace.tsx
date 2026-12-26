@@ -27,6 +27,7 @@ import {
   type PoseLandmarkerHandle,
 } from "@/lib/pose-landmarker";
 import type { PoseFrame } from "@/lib/pose-model";
+import { cn } from "@/lib/utils";
 
 /*
  * The kernel video workspace (docs/sportfit/01-Architecture): playback,
@@ -47,6 +48,14 @@ const MAX_ANALYSIS_SAMPLES = 3_600;
 // capture, so fast events (impact, foot contact, chest touch) are sampled
 // densely. The schedule coarsens this to fit the budget on long clips.
 const ANALYSIS_STEP_MS = 1000 / 60;
+// A module that can locate its movement gets a quick pass first on anything
+// longer than this, so only the part that matters is read in full.
+// PLACEHOLDER: all four, set by trying them on one real clip.
+const LOCATE_OVER_MS = 8_000;
+const LOCATE_STEP_MS = 150;
+const LOCATE_MAX_SAMPLES = 900;
+/** Share of the progress bar the quick pass takes. */
+const LOCATE_SHARE = 0.35;
 
 type LandmarkerState = "loading" | "ready" | "error";
 
@@ -62,6 +71,9 @@ function formatClock(seconds: number): string {
 export type AnalyzeOutcome =
   | { ok: true; markers?: TimelineMarker[] }
   | { ok: false; reason: string };
+
+/** The part of the clip worth reading in full, and how finely. */
+export type LocatedStretch = { startMs: number; endMs: number; stepMs: number };
 
 /** What a module's own controls under the player can do with it. */
 export type PlayerControls = {
@@ -101,6 +113,8 @@ export function VideoWorkspace({
   runningNoun = "your movement",
   showFacingSide = false,
   analyze,
+  locate,
+  autoStart = false,
   onReset,
   markers: markersOverride,
   renderControls,
@@ -128,6 +142,16 @@ export function VideoWorkspace({
    * with optional timeline markers, or a plain-language failure reason.
    */
   analyze: (frames: TimedFrame[], aspectRatio: number) => AnalyzeOutcome;
+  /**
+   * Find the movement in a quick pass over a long clip (frames 150 ms apart).
+   * Null, or an analysis that then fails, falls back to reading everything.
+   */
+  locate?: (
+    frames: TimedFrame[],
+    aspectRatio: number,
+  ) => LocatedStretch | null;
+  /** Analyze as soon as the clip and the tracker are ready, once. */
+  autoStart?: boolean;
   /** Called when a new pass starts, so the parent clears its stale report. */
   onReset?: () => void;
   /** Replaces the markers analyze returned, for modules whose key moments can
@@ -193,11 +217,15 @@ export function VideoWorkspace({
 
   // Keep the module callbacks out of effect/callback dependency lists.
   const analyzeRef = React.useRef(analyze);
+  const locateRef = React.useRef(locate);
   const onResetRef = React.useRef(onReset);
   React.useEffect(() => {
     analyzeRef.current = analyze;
+    locateRef.current = locate;
     onResetRef.current = onReset;
-  }, [analyze, onReset]);
+  }, [analyze, locate, onReset]);
+  // The clip and the tracker load in either order; whichever is last starts it.
+  const autoStartRef = React.useRef<(() => void) | null>(null);
 
   // Create this workspace's own pose landmarker (VIDEO mode is stateful, so
   // two on-screen videos can't share one; see lib/pose-landmarker.ts) and
@@ -214,31 +242,20 @@ export function VideoWorkspace({
         }
         landmarkerRef.current = handle;
         setLandmarkerState("ready");
+        autoStartRef.current?.();
       })
       .catch(() => {
         if (!cancelled) setLandmarkerState("error");
       });
     return () => {
       cancelled = true;
+      // A pass still running must not report into whatever replaces this clip.
+      analyzingRef.current = false;
+      analysisRunRef.current += 1;
       landmarkerRef.current?.close();
       landmarkerRef.current = null;
     };
   }, [retryToken]);
-
-  const finalizeAnalysis = React.useCallback(() => {
-    if (!analyzingRef.current) return;
-    analyzingRef.current = false;
-    videoRef.current?.pause();
-    const frames = collectedRef.current;
-    collectedRef.current = [];
-
-    const outcome = analyzeRef.current(frames, aspectRef.current);
-    if (outcome.ok) {
-      setAnalysis({ status: "done", markers: outcome.markers });
-    } else {
-      setAnalysis({ status: "failed", reason: outcome.reason });
-    }
-  }, []);
 
   const draw = React.useCallback((frame: PoseFrame) => {
     const canvas = canvasRef.current;
@@ -256,12 +273,6 @@ export function VideoWorkspace({
 
       if (analyzingRef.current) {
         collectedRef.current.push({ tMs: mediaTimeMs, frame });
-        if (
-          mediaTimeMs > MAX_ANALYSIS_MS ||
-          collectedRef.current.length >= MAX_ANALYSIS_SAMPLES
-        ) {
-          finalizeAnalysis();
-        }
       }
 
       const visibility = averageFrameVisibility(frame);
@@ -292,7 +303,7 @@ export function VideoWorkspace({
         );
       }
     },
-    [draw, finalizeAnalysis, showFacingSide],
+    [draw, showFacingSide],
   );
 
   // Detect the pose on the currently decoded frame and route it to handleFrame
@@ -401,25 +412,80 @@ export function VideoWorkspace({
       (Number.isFinite(video.duration) ? video.duration : 0) * 1000;
     // Honor the trim window when set; otherwise analyze the whole clip.
     const endMs = trimEndMs > trimStartMs ? trimEndMs : clipMs;
-    const times = analysisTimestamps({
-      startMs: trimStartMs,
-      durationMs: endMs,
-      stepMs: ANALYSIS_STEP_MS,
-      maxSamples: MAX_ANALYSIS_SAMPLES,
-      maxMs: MAX_ANALYSIS_MS,
-    });
-    for (let k = 0; k < times.length; k++) {
-      if (!analyzingRef.current || analysisRunRef.current !== runId) return;
-      const t = times[k] ?? 0;
-      await seekTo(video, t / 1000);
-      if (!analyzingRef.current || analysisRunRef.current !== runId) return;
-      detectAt(t);
-      if (k % 4 === 0 || k === times.length - 1) {
-        setAnalysisProgress((k + 1) / times.length);
+
+    // Null when cancelled. `from` and `to` are its place on the progress bar.
+    const read = async (times: number[], from: number, to: number) => {
+      collectedRef.current = [];
+      // Video time jumps back between passes; the tracker's clock may not.
+      passClockRef.current = lastDetectTsRef.current + 1000 - (times[0] ?? 0);
+      for (let k = 0; k < times.length; k++) {
+        const t = times[k] ?? 0;
+        await seekTo(video, t / 1000);
+        if (!analyzingRef.current || analysisRunRef.current !== runId) {
+          return null;
+        }
+        detectAt(t);
+        if (k % 4 === 0 || k === times.length - 1) {
+          setAnalysisProgress(from + ((to - from) * (k + 1)) / times.length);
+        }
+      }
+      return collectedRef.current;
+    };
+    const finish = (outcome: AnalyzeOutcome) => {
+      analyzingRef.current = false;
+      collectedRef.current = [];
+      setAnalysis(
+        outcome.ok
+          ? { status: "done", markers: outcome.markers }
+          : { status: "failed", reason: outcome.reason },
+      );
+    };
+
+    if (locateRef.current && endMs - trimStartMs > LOCATE_OVER_MS) {
+      const quick = await read(
+        analysisTimestamps({
+          startMs: trimStartMs,
+          durationMs: endMs,
+          stepMs: LOCATE_STEP_MS,
+          maxSamples: LOCATE_MAX_SAMPLES,
+          maxMs: Infinity,
+        }),
+        0,
+        LOCATE_SHARE,
+      );
+      if (!quick) return;
+      const stretch = locateRef.current(quick, aspectRef.current);
+      if (stretch) {
+        const frames = await read(
+          analysisTimestamps({
+            startMs: stretch.startMs,
+            durationMs: stretch.endMs,
+            stepMs: stretch.stepMs,
+            maxSamples: MAX_ANALYSIS_SAMPLES,
+            maxMs: MAX_ANALYSIS_MS,
+          }),
+          LOCATE_SHARE,
+          1,
+        );
+        if (!frames) return;
+        const outcome = analyzeRef.current(frames, aspectRef.current);
+        if (outcome.ok) return finish(outcome);
       }
     }
-    finalizeAnalysis();
-  }, [detectAt, finalizeAnalysis, trimStartMs, trimEndMs]);
+
+    const frames = await read(
+      analysisTimestamps({
+        startMs: trimStartMs,
+        durationMs: endMs,
+        stepMs: ANALYSIS_STEP_MS,
+        maxSamples: MAX_ANALYSIS_SAMPLES,
+        maxMs: MAX_ANALYSIS_MS,
+      }),
+      0,
+      1,
+    );
+    if (frames) finish(analyzeRef.current(frames, aspectRef.current));
+  }, [detectAt, trimStartMs, trimEndMs]);
 
   // Keep the canvas pixel size matched to the video's rendered box.
   React.useEffect(() => {
@@ -485,8 +551,6 @@ export function VideoWorkspace({
     confidenceSamplesRef.current = [];
     analyzingRef.current = true;
     analysisRunRef.current += 1;
-    // A clear gap after the last frame, so the preview does not bleed in.
-    passClockRef.current = lastDetectTsRef.current + 1000;
     setAnalysisProgress(0);
     setAnalysis({ status: "running" });
     onResetRef.current?.();
@@ -496,6 +560,17 @@ export function VideoWorkspace({
     setPlaying(false);
     void runSeekAnalysis();
   }, [runSeekAnalysis]);
+
+  React.useEffect(() => {
+    if (!autoStart) return;
+    autoStartRef.current = () => {
+      if (!landmarkerRef.current || !videoRef.current?.duration) return;
+      autoStartRef.current = null;
+      startAnalysis();
+    };
+    // Once per mount: a cancelled or finished pass must not start itself again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const cancelAnalysis = React.useCallback(() => {
     analyzingRef.current = false;
@@ -555,7 +630,11 @@ export function VideoWorkspace({
           src={videoUrl}
           playsInline
           muted
-          className="block h-auto max-h-[70dvh] w-auto max-w-full"
+          className={cn(
+            "block h-auto w-auto max-w-full",
+            // Leaves room for the progress bar on a phone.
+            analyzing ? "max-h-[30dvh]" : "max-h-[70dvh]",
+          )}
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
             setDuration(v.duration);
@@ -564,11 +643,11 @@ export function VideoWorkspace({
             setTrimEndMs(Number.isFinite(v.duration) ? v.duration * 1000 : 0);
             aspectRef.current =
               v.videoHeight > 0 ? v.videoWidth / v.videoHeight : 1;
+            autoStartRef.current?.();
           }}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
-          onEnded={finalizeAnalysis}
           onError={() => setVideoUnplayable(true)}
         />
         <canvas

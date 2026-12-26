@@ -68,6 +68,12 @@ export type ScoreDashboardProps = {
   /** Result confidence. When below "high", a banner leads with the caveat and
    * how to re-film, so a noisy capture never reads as a confident result. */
   confidence?: ConfidenceReport | null;
+  /** The clip failed its checks; saved with the result so history can say so. */
+  historyRough?: boolean;
+  /** Put the one change to try straight after the score. */
+  tipFirst?: boolean;
+  /** Rendered right after the tip. */
+  afterTip?: React.ReactNode;
   /** Sport-specific extras and the disclaimer, rendered at the end. */
   children?: React.ReactNode;
 };
@@ -168,6 +174,9 @@ export function ScoreDashboard({
   tipNote,
   banners,
   confidence,
+  historyRough,
+  tipFirst = false,
+  afterTip,
   children,
 }: ScoreDashboardProps) {
   const board = React.useMemo(() => buildScoreBoard(metrics), [metrics]);
@@ -176,12 +185,46 @@ export function ScoreDashboard({
     historyVariant,
     board,
     historyClip,
+    historyRough,
+  );
+
+  // The one change to try, and whatever the sport hangs under it.
+  const tip = (
+    <>
+      <div className="flex flex-col gap-3">
+        <h3 id="tip" className="scroll-mt-32 text-lg font-semibold text-ink">
+          Considerations
+        </h3>
+        {tipNote && !primary ? (
+          <p
+            role="status"
+            className="rounded-md border border-line bg-surface p-5 text-sm leading-relaxed text-ink"
+          >
+            {tipNote}
+          </p>
+        ) : (
+          <FitRecommendations
+            primary={primary}
+            secondary={secondary}
+            drillsBase={drillsBase}
+            allClearNote={allClearNote}
+          />
+        )}
+      </div>
+      {afterTip}
+    </>
   );
 
   return (
     <section className="flex flex-col gap-8 border-t border-line pt-8">
       <div className="flex flex-col gap-1">
-        <h2 className="text-xl font-semibold text-ink">{title}</h2>
+        <h2
+          id="results"
+          tabIndex={-1}
+          className="scroll-mt-32 text-xl font-semibold text-ink outline-none"
+        >
+          {title}
+        </h2>
         <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
           {intro}
         </p>
@@ -224,13 +267,21 @@ export function ScoreDashboard({
         </div>
       ) : null}
 
-      {/* Progress since the previous saved analysis of this kind. */}
-      {previous ? <ComparisonStrip board={board} previous={previous} /> : null}
+      {/* Progress since the previous saved analysis of this kind. A rough read
+          is no fair comparison. */}
+      {previous && !historyRough ? <ComparisonStrip board={board} previous={previous} /> : null}
+
+      {tipFirst ? tip : null}
 
       {/* Sub-scores. */}
       {board.categories.length > 0 ? (
         <div className="flex flex-col gap-3">
-          <h3 className="text-lg font-semibold text-ink">Category scores</h3>
+          <h3
+            id="scores"
+            className="scroll-mt-32 text-lg font-semibold text-ink"
+          >
+            Category scores
+          </h3>
           <div className="grid gap-3 sm:grid-cols-2">
             {board.categories.map((c) => (
               <CategoryCard
@@ -281,27 +332,7 @@ export function ScoreDashboard({
         />
       ) : null}
 
-      {/* Considerations: the one change to try. */}
-      <div className="flex flex-col gap-3">
-        <h3 className="text-lg font-semibold text-ink">
-          Considerations
-        </h3>
-        {tipNote && !primary ? (
-          <p
-            role="status"
-            className="rounded-md border border-line bg-surface p-5 text-sm leading-relaxed text-ink"
-          >
-            {tipNote}
-          </p>
-        ) : (
-          <FitRecommendations
-            primary={primary}
-            secondary={secondary}
-            drillsBase={drillsBase}
-            allClearNote={allClearNote}
-          />
-        )}
-      </div>
+      {tipFirst ? null : tip}
 
       {children}
     </section>

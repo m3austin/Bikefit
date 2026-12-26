@@ -12,7 +12,7 @@ const FAKE = {
   buffer: Buffer.from([0, 0, 0, 0]),
 };
 
-test("golf home offers both tools and the drill guide", async ({ page }) => {
+test("golf home offers its tools and the drill guide", async ({ page }) => {
   const errors: string[] = [];
   page.on("console", (msg) => {
     if (msg.type() === "error") errors.push(msg.text());
@@ -25,6 +25,9 @@ test("golf home offers both tools and the drill guide", async ({ page }) => {
   await expect(
     page.getByRole("link", { name: /Club fitting starting points/ }),
   ).toHaveAttribute("href", "/golf/clubs");
+  await expect(
+    page.getByRole("link", { name: /Your swings/ }).first(),
+  ).toHaveAttribute("href", "/golf/progress");
   await expect(page.getByRole("link", { name: "drill guide" })).toHaveAttribute(
     "href",
     "/golf/drills",
@@ -57,27 +60,27 @@ test("club-fit calculator computes a starting length", async ({ page }) => {
   await expect(page.getByText("+1/2 inch from standard")).toBeVisible();
 });
 
-test("swing video flow: intro, then two labeled view slots", async ({
-  page,
-}) => {
-  await page.goto("/golf/video");
-  await expect(
-    page.getByRole("heading", { name: /Film one swing/ }),
-  ).toBeVisible();
+for (const [index, own, other] of [
+  [0, "Down the line", "Choose face-on video"],
+  [1, "Face on", "Choose down-the-line video"],
+] as const) {
+  test(`swing video flow: a clip chosen as ${own} lands in that slot`, async ({
+    page,
+  }) => {
+    await page.goto("/golf/video");
+    await expect(
+      page.getByRole("heading", { name: /Film one swing/ }),
+    ).toBeVisible();
 
-  await page.locator('input[type="file"]').setInputFiles(FAKE);
-  await expect(page.getByRole("heading", { name: "swing.mp4" })).toBeVisible();
-  await expect(page.getByText("Down the line", { exact: true })).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: /Face on/ }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: /Analyze this swing/ }),
-  ).toHaveCount(1);
-  await expect(
-    page.getByRole("button", { name: "Choose face-on video" }),
-  ).toBeVisible();
-});
+    await page.locator('input[type="file"]').nth(index).setInputFiles(FAKE);
+    const slot = page.getByRole("region", { name: `${own} video` });
+    await expect(slot.getByRole("heading", { name: "swing.mp4" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Analyze this swing/ }),
+    ).toHaveCount(1);
+    await expect(page.getByRole("button", { name: other })).toBeVisible();
+  });
+}
 
 test("drill guide renders every drill with badges before steps", async ({
   page,

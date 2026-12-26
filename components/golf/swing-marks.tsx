@@ -32,16 +32,26 @@ const MARK_COPY: Record<MarkId, { label: string; hint: string }> = {
 };
 
 export function SwingMarkEditor({
+  id,
   player,
   marks,
   placed,
+  readFromMs,
+  readToMs,
+  hasResults,
   onChange,
 }: {
+  /** Anchor for links to these controls. */
+  id: string;
   player: PlayerControls;
   /** The marks in use, the app's and the golfer's together. */
   marks: Partial<SwingMarks>;
   /** Only the ones the golfer set. */
   placed: Partial<SwingMarks>;
+  /** The part of the clip that was read closely. */
+  readFromMs: number;
+  readToMs: number;
+  hasResults: boolean;
   onChange: (placed: Partial<SwingMarks>) => void;
 }) {
   const [problem, setProblem] = React.useState<string | null>(null);
@@ -51,6 +61,12 @@ export function SwingMarkEditor({
 
   const setHere = (id: MarkId) => {
     const tMs = player.hold();
+    if (tMs < readFromMs - STEP_MS || tMs > readToMs + STEP_MS) {
+      setProblem(
+        `We only read ${(readFromMs / 1000).toFixed(1)} s to ${(readToMs / 1000).toFixed(1)} s of this clip closely. If your swing is somewhere else, trim to it below and analyze again.`,
+      );
+      return;
+    }
     const result = placeMark(marks, id, tMs);
     setProblem(result.ok ? null : result.reason);
     if (result.ok) onChange({ ...placed, [id]: tMs });
@@ -58,8 +74,9 @@ export function SwingMarkEditor({
 
   return (
     <section
+      id={id}
       aria-labelledby={titleId}
-      className="flex flex-col gap-4 rounded-md border border-line bg-surface p-4"
+      className="flex scroll-mt-32 flex-col gap-4 rounded-md border border-line bg-surface p-4"
     >
       <div className="flex flex-col gap-1">
         <h3 id={titleId} className="text-sm font-medium text-ink">
@@ -71,6 +88,14 @@ export function SwingMarkEditor({
           Every number depends on these. If one looks off, step to the right
           frame and set it. The results update straight away.
         </p>
+        {hasResults ? (
+          <a
+            href="#results"
+            className="inline-flex min-h-11 items-center self-start text-sm text-accent underline underline-offset-2"
+          >
+            Back to your results
+          </a>
+        ) : null}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

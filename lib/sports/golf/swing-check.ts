@@ -44,6 +44,12 @@ export const SWING_CHECKS = {
   minStanceFrac: 0.4,
   // PLACEHOLDER: hip shift under this percent of stance reads as no shift.
   minHipShiftPct: 1,
+  // PLACEHOLDER: hip movement toward or away from the ball under this percent
+  // of body height reads as none. Standing still read about 1 on a real clip.
+  minHipsToBallPct: 2,
+  // PLACEHOLDER: hands must hang this percent of body height from the hips to
+  // say which side the ball is on.
+  minHandReachPct: 5,
 };
 
 // --- Marks ---------------------------------------------------------------------
@@ -121,6 +127,12 @@ export type HipShift = {
   direction: "left" | "right" | "none";
 };
 
+export type HipsToBall = {
+  /** Unsigned, percent of body height. */
+  pct: number;
+  direction: "toward" | "away" | "none";
+};
+
 export type SwingCheck = {
   issues: SwingIssue[];
   /** Down the line only. Degrees from vertical. */
@@ -130,6 +142,8 @@ export type SwingCheck = {
   tiltChangeDeg: number | null;
   /** Face on only. */
   hipShift: HipShift | null;
+  /** Down the line only. */
+  hipsToBall: HipsToBall | null;
 };
 
 const JOINT_GROUPS: ReadonlyArray<{ name: string; points: number[] }> = [
@@ -291,6 +305,61 @@ export function measureHipShift(
   };
 }
 
+/** Hip movement over the feet from takeaway to impact, in percent of body
+ * height. From behind, the ball is on the side the hands hang. */
+export function measureHipsToBall(
+  recheck: SwingRecheck,
+  aspect: number,
+): HipsToBall | null {
+  const start = mainPose(recheck.takeaway.at);
+  const end = mainPose(recheck.impact.at);
+  const hips = [LANDMARK.LEFT_HIP, LANDMARK.RIGHT_HIP];
+  if (!start || !end || !clearlyVisible(start, [LANDMARK.NOSE, ...hips])) {
+    return null;
+  }
+  // The same feet at both moments, or a foot coming into view would look like
+  // movement.
+  const feet = [LANDMARK.LEFT_ANKLE, LANDMARK.RIGHT_ANKLE].filter(
+    (i) => pointVisible(start, i) && pointVisible(end, i),
+  );
+  const hands = [LANDMARK.LEFT_WRIST, LANDMARK.RIGHT_WRIST].filter((i) =>
+    pointVisible(start, i),
+  );
+  if (feet.length === 0 || hands.length === 0) return null;
+
+  const middleX = (f: PoseFrame, points: readonly number[]) =>
+    (points.reduce((sum, i) => sum + (f[i]?.x ?? 0), 0) / points.length) *
+    aspect;
+  const overFeet = (id: MarkId) =>
+    median(
+      golferFrames(recheck[id])
+        .filter((f) => clearlyVisible(f, [...hips, ...feet]))
+        .map((f) => middleX(f, hips) - middleX(f, feet)),
+    );
+  const from = overFeet("takeaway");
+  const to = overFeet("impact");
+  const height =
+    Math.max(...feet.map((i) => start[i]?.y ?? 0)) -
+    (start[LANDMARK.NOSE]?.y ?? 0);
+  if (from === null || to === null || height <= 0) return null;
+
+  const reach = middleX(start, hands) - middleX(start, hips);
+  if (Math.abs(reach) < (SWING_CHECKS.minHandReachPct / 100) * height) {
+    return null;
+  }
+  const signed = (((to - from) * Math.sign(reach)) / height) * 100;
+  const pct = Math.abs(signed);
+  return {
+    pct,
+    direction:
+      pct < SWING_CHECKS.minHipsToBallPct
+        ? "none"
+        : signed > 0
+          ? "toward"
+          : "away",
+  };
+}
+
 const listWords = (words: readonly string[]): string =>
   words.length < 2
     ? (words[0] ?? "")
@@ -299,12 +368,14 @@ const listWords = (words: readonly string[]): string =>
 const atMoment = (id: MarkId): string =>
   id === "top" ? "the top" : MARK_NAME[id];
 
-/** Judge the re-checked frames: what is trustworthy, and what is not. */
+/** Judge the re-checked frames: what is trustworthy, and what is not. `slow` is
+ * how many times slower than life the clip plays. */
 export function checkSwing(
   marks: SwingMarks,
   recheck: SwingRecheck,
   aspect: number,
   view: SwingView,
+  slow = 1,
 ): SwingCheck {
   const issues: SwingIssue[] = [];
   const golfer = {
@@ -397,7 +468,10 @@ export function checkSwing(
     }
   }
 
-  if (marks.impact - marks.top > SWING_CHECKS.slowMotionDownswingMs) {
+  if (
+    slow > 1 ||
+    (marks.impact - marks.top) / slow > SWING_CHECKS.slowMotionDownswingMs
+  ) {
     issues.push({
       id: "slow-motion",
       affects: "tempo",
@@ -441,6 +515,7 @@ export function checkSwing(
         ? tiltNearImpactDeg - tiltAtTakeawayDeg
         : null,
     hipShift: view === "face" ? measureHipShift(recheck, aspect) : null,
+    hipsToBall: view === "dtl" ? measureHipsToBall(recheck, aspect) : null,
   };
 }
 
