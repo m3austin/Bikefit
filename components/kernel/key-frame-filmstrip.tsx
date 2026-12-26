@@ -3,7 +3,11 @@
 import * as React from "react";
 
 import { PoseFigure } from "@/components/kernel/pose-figure";
-import type { AngleHighlight, KeyFrameSpec } from "@/lib/kernel/keyframes";
+import {
+  cropToPoses,
+  type AngleHighlight,
+  type KeyFrameSpec,
+} from "@/lib/kernel/keyframes";
 import type { ScoreTone } from "@/lib/kernel/scoring";
 import { cn } from "@/lib/utils";
 
@@ -139,11 +143,21 @@ export function KeyFrameFilmstrip({
   const times = React.useMemo(() => frames.map((f) => f.tMs), [frames]);
   const captured = useCapturedFrames(videoUrl, times);
 
-  if (frames.length === 0) return null;
-
   const figW = Math.round(
     Math.max(180, Math.min(FIGURE_H * (aspect || 1), 360)),
   );
+  const boxW = figW - 24;
+  const crop = React.useMemo(
+    () =>
+      cropToPoses(
+        frames.map((f) => f.landmarks),
+        aspect || 1,
+        boxW / FIGURE_H,
+      ),
+    [frames, aspect, boxW],
+  );
+
+  if (frames.length === 0) return null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -165,7 +179,8 @@ export function KeyFrameFilmstrip({
                 landmarks={spec.landmarks}
                 highlights={spec.highlights}
                 frame={captured[i] ?? null}
-                width={figW - 24}
+                crop={crop}
+                width={boxW}
                 height={FIGURE_H}
               />
             </div>

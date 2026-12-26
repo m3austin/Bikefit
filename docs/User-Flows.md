@@ -338,6 +338,9 @@ flowchart TD
     P --> H
 ```
 
+- On an untrimmed clip, the fastest hand movements are tried in turn until one
+  has a whole swing around it. If none does, the message suggests trimming.
+- Key moment pictures are zoomed to the golfer, with one crop for the whole set.
 - Scores always stay visible. A failed check withholds the tip, never the numbers.
 - Moving a mark replaces that clip's saved result instead of adding another.
 - Time at the top, torso tilt and hip shift are shown without a score.

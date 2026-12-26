@@ -130,6 +130,10 @@ export const SWING_SEGMENTATION = {
   minSamples: 20,
   /** Tracking gaps longer than this contribute no speed reading. */
   maxGapMs: 250,
+  /** Other fast moments worth trying as the swing: at least this fraction of
+   * the fastest, and this far apart. */
+  candidateFrac: 0.5,
+  candidateGapMs: 400,
   /** Impact is the hands-lowest moment within this window of the speed peak. */
   impactRefineMs: 150,
   // ponytail: a fixed backswing window; a practice swing topping out within
@@ -147,6 +151,10 @@ export const SWING_SEGMENTATION = {
   stillMs: 250,
   /** Takeaway: wrists displaced from address by this fraction of torso. */
   takeawayFrac: 0.08,
+  /** Hands slower than this fraction of peak have not started yet. The start
+   * is looked for this long before the displacement shows. */
+  onsetFraction: 0.02,
+  onsetMs: 200,
   /** Motion must stay above/below thresholds this long to count. */
   sustainMs: 100,
   /** Follow-through settles when speed stays under this fraction of peak;
@@ -174,7 +182,8 @@ export type PhaseDetection =
 
 const NO_HANDS =
   "We couldn't see your hands for enough of the video to read a swing.";
-const NO_SWING = "We couldn't find a swing in this video.";
+const NO_SWING =
+  "We couldn't find a full swing in this video. Try trimming to just the swing, or set the three moments yourself.";
 const NO_TAKEAWAY =
   "We couldn't separate the takeaway from the strike. Start the clip with a second of stillness at address.";
 const BLURRED =
@@ -188,12 +197,16 @@ const TOO_QUICK =
  * tracker glitch out-spikes the swing and waggles or practice swings pass a
  * pure speed heuristic:
  *
- * 1. Impact: the hands-lowest moment near the (de-glitched) speed peak.
+ * 0. Fast moments are tried fastest first until one has a whole swing around
+ *    it: on an untrimmed clip a tracker jump can outrun the swing.
+ * 1. Impact: the hands-lowest moment near that (de-glitched) speed peak.
  * 2. Top: the hands-highest moment in the backswing window before impact.
  * 3. Address: the end of the LAST sustained-still window before the top, so
  *    a re-address after a practice swing beats the walk-in stillness.
  * 4. Takeaway: the first sustained wrist DISPLACEMENT from the address
- *    position (jitter oscillates; a takeaway leaves and stays gone).
+ *    position (jitter oscillates; a takeaway leaves and stays gone), traced
+ *    back to where that movement started. From behind, the hands creep on
+ *    screen at first and the displacement alone shows up late.
  * 5. Follow-through: when motion settles after impact.
  */
 export function detectSwingPhases(
@@ -233,106 +246,136 @@ export function detectSwingPhases(
   };
   const tOf = (i: number) => times[i] ?? 0;
 
-  const peakI = argmaxIndexBetween(speeds, 0, speeds.length - 1);
-  const peakSpeed = speeds[peakI] ?? 0;
-  if (peakI < 0 || peakSpeed <= 0) return fail(NO_SWING);
+  const swingAround = (peakI: number): PhaseDetection => {
+    const peakSpeed = speeds[peakI] ?? 0;
 
-  // 1. Impact: hands lowest (max image y) near the speed peak; the club
-  // passes the ball with the hands at the bottom of their arc.
-  const impactI = argmaxIndexBetween(
-    ys,
-    Math.max(0, firstAtOrAfter(tOf(peakI) - options.impactRefineMs)),
-    lastAtOrBefore(tOf(peakI) + options.impactRefineMs),
-  );
-  if (impactI < 0) return fail(NO_SWING);
-
-  // 2. Top: hands highest (min image y) within the backswing window.
-  const topFrom = firstAtOrAfter(tOf(impactI) - options.maxBackswingMs);
-  const topI = argminIndexBetween(
-    ys,
-    Math.max(0, topFrom),
-    lastAtOrBefore(tOf(impactI) - options.minDownswingMs),
-  );
-  if (topI < 0) return fail(BLURRED);
-
-  // Torso length normalizes the position thresholds; a swing whose hands
-  // never rise a real fraction of it is not a full swing.
-  const torsoAt = (i: number): number | null => {
-    const m = samples[track[i]?.index ?? -1]?.metrics;
-    if (!m?.shoulderMid || !m.hipMid) return null;
-    return Math.hypot(
-      m.shoulderMid.x - m.hipMid.x,
-      m.shoulderMid.y - m.hipMid.y,
+    // 1. Impact: hands lowest (max image y) near the speed peak; the club
+    // passes the ball with the hands at the bottom of their arc.
+    const impactI = argmaxIndexBetween(
+      ys,
+      Math.max(0, firstAtOrAfter(tOf(peakI) - options.impactRefineMs)),
+      lastAtOrBefore(tOf(peakI) + options.impactRefineMs),
     );
+    if (impactI < 0) return fail(NO_SWING);
+
+    // 2. Top: hands highest (min image y) within the backswing window.
+    const topFrom = firstAtOrAfter(tOf(impactI) - options.maxBackswingMs);
+    const topI = argminIndexBetween(
+      ys,
+      Math.max(0, topFrom),
+      lastAtOrBefore(tOf(impactI) - options.minDownswingMs),
+    );
+    if (topI < 0) return fail(BLURRED);
+
+    // Torso length normalizes the position thresholds; a swing whose hands
+    // never rise a real fraction of it is not a full swing.
+    const torsoAt = (i: number): number | null => {
+      const m = samples[track[i]?.index ?? -1]?.metrics;
+      if (!m?.shoulderMid || !m.hipMid) return null;
+      return Math.hypot(
+        m.shoulderMid.x - m.hipMid.x,
+        m.shoulderMid.y - m.hipMid.y,
+      );
+    };
+    const torso = torsoAt(impactI) ?? torsoAt(topI);
+    if (
+      torso !== null &&
+      (ys[impactI] ?? 0) - (ys[topI] ?? 0) < options.minTopRiseFrac * torso
+    ) {
+      return fail(NO_SWING);
+    }
+
+    // 3. Address: the end of the last sustained stillness before the backswing
+    // could have started; falls back to the least-motion moment.
+    const addressBound = lastAtOrBefore(tOf(topI) - options.minBackswingMs);
+    if (addressBound < 0) return fail(NO_TAKEAWAY);
+    let addressI = lastStillEndBefore(
+      speeds,
+      times,
+      addressBound,
+      peakSpeed * options.stillFraction,
+      options.stillMs,
+    );
+    if (addressI < 0) addressI = argminIndexBetween(speeds, 0, addressBound);
+    if (addressI < 0) return fail(NO_TAKEAWAY);
+
+    // 4. Takeaway: first sustained displacement of the wrists from where they
+    // sat at address; speed-threshold fallback when torso is unreadable.
+    const departedI =
+      torso !== null
+        ? firstSustainedAboveIdx(
+            xs.map((x, i) =>
+              Math.hypot(x - (xs[addressI] ?? 0), (ys[i] ?? 0) - (ys[addressI] ?? 0)),
+            ),
+            times,
+            addressI + 1,
+            options.takeawayFrac * torso,
+            options.sustainMs,
+          )
+        : firstSustainedAboveIdx(
+            speeds,
+            times,
+            addressI + 1,
+            peakSpeed * options.settleFraction,
+            options.sustainMs,
+          );
+    if (departedI < 0 || departedI > topI) return fail(NO_TAKEAWAY);
+    // Trace back to the last frame the hands were still. A shakier track never
+    // gets that quiet, so settle for the address stillness speed there.
+    let takeawayI = departedI;
+    for (const frac of [options.onsetFraction, options.stillFraction]) {
+      let i = departedI;
+      while (i > 0 && (speeds[i] ?? 0) >= frac * peakSpeed) i--;
+      if (tOf(departedI) - tOf(i) <= options.onsetMs) {
+        takeawayI = i;
+        break;
+      }
+    }
+    addressI = Math.min(addressI, takeawayI);
+    if (tOf(topI) - tOf(takeawayI) < options.minBackswingMs) return fail(BLURRED);
+
+    // 5. Follow-through: motion settling after impact, else the last frame.
+    let followI = firstSustainedBelowIdx(
+      speeds,
+      times,
+      impactI + 1,
+      peakSpeed * options.settleFraction,
+      options.sustainMs,
+    );
+    if (followI < 0) followI = speeds.length - 1;
+
+    if (tOf(impactI) - tOf(addressI) < options.minSwingMs) return fail(TOO_QUICK);
+
+    const sampleIdx = (i: number) => track[i]?.index ?? 0;
+    return {
+      ok: true,
+      phases: {
+        addressIdx: sampleIdx(addressI),
+        takeawayIdx: sampleIdx(takeawayI),
+        topIdx: sampleIdx(topI),
+        impactIdx: sampleIdx(impactI),
+        followIdx: sampleIdx(Math.max(followI, impactI)),
+      },
+    };
   };
-  const torso = torsoAt(impactI) ?? torsoAt(topI);
-  if (
-    torso !== null &&
-    (ys[impactI] ?? 0) - (ys[topI] ?? 0) < options.minTopRiseFrac * torso
-  ) {
-    return fail(BLURRED);
+
+  const fastest = Math.max(...speeds);
+  if (!(fastest > 0)) return fail(NO_SWING);
+  let firstFailure: PhaseDetection | null = null;
+  const tried: number[] = [];
+  const bySpeed = speeds.map((_, i) => i);
+  bySpeed.sort((i, j) => (speeds[j] ?? 0) - (speeds[i] ?? 0));
+  for (const i of bySpeed) {
+    if ((speeds[i] ?? 0) < options.candidateFrac * fastest) break;
+    if (tried.some((p) => Math.abs(tOf(p) - tOf(i)) < options.candidateGapMs)) {
+      continue;
+    }
+    tried.push(i);
+    const found = swingAround(i);
+    if (found.ok) return found;
+    firstFailure ??= found;
   }
-
-  // 3. Address: the end of the last sustained stillness before the backswing
-  // could have started; falls back to the least-motion moment.
-  const addressBound = lastAtOrBefore(tOf(topI) - options.minBackswingMs);
-  if (addressBound < 0) return fail(NO_TAKEAWAY);
-  let addressI = lastStillEndBefore(
-    speeds,
-    times,
-    addressBound,
-    peakSpeed * options.stillFraction,
-    options.stillMs,
-  );
-  if (addressI < 0) addressI = argminIndexBetween(speeds, 0, addressBound);
-  if (addressI < 0) return fail(NO_TAKEAWAY);
-
-  // 4. Takeaway: first sustained displacement of the wrists from where they
-  // sat at address; speed-threshold fallback when torso is unreadable.
-  const takeawayI =
-    torso !== null
-      ? firstSustainedAboveIdx(
-          xs.map((x, i) =>
-            Math.hypot(x - (xs[addressI] ?? 0), (ys[i] ?? 0) - (ys[addressI] ?? 0)),
-          ),
-          times,
-          addressI + 1,
-          options.takeawayFrac * torso,
-          options.sustainMs,
-        )
-      : firstSustainedAboveIdx(
-          speeds,
-          times,
-          addressI + 1,
-          peakSpeed * options.settleFraction,
-          options.sustainMs,
-        );
-  if (takeawayI < 0 || takeawayI > topI) return fail(NO_TAKEAWAY);
-  if (tOf(topI) - tOf(takeawayI) < options.minBackswingMs) return fail(BLURRED);
-
-  // 5. Follow-through: motion settling after impact, else the last frame.
-  let followI = firstSustainedBelowIdx(
-    speeds,
-    times,
-    impactI + 1,
-    peakSpeed * options.settleFraction,
-    options.sustainMs,
-  );
-  if (followI < 0) followI = speeds.length - 1;
-
-  if (tOf(impactI) - tOf(addressI) < options.minSwingMs) return fail(TOO_QUICK);
-
-  const sampleIdx = (i: number) => track[i]?.index ?? 0;
-  return {
-    ok: true,
-    phases: {
-      addressIdx: sampleIdx(addressI),
-      takeawayIdx: sampleIdx(takeawayI),
-      topIdx: sampleIdx(topI),
-      impactIdx: sampleIdx(impactI),
-      followIdx: sampleIdx(Math.max(followI, impactI)),
-    },
-  };
+  return firstFailure ?? fail(NO_SWING);
 }
 
 // --- Report --------------------------------------------------------------------
