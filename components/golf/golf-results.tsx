@@ -1,5 +1,6 @@
 "use client";
 
+import { ClubPathPanel } from "@/components/golf/club-path-panel";
 import { GolfTipEvidence, SwingReadings } from "@/components/golf/swing-readings";
 import type { RecheckState } from "@/components/golf/use-swing-recheck";
 import { DetailsDisclosure } from "@/components/kernel/details-disclosure";
@@ -9,7 +10,7 @@ import type { MetricInput } from "@/lib/kernel/dashboard";
 import { poseAt, type KeyFrameSpec } from "@/lib/kernel/keyframes";
 import { toneForVerdict } from "@/lib/kernel/scoring";
 import type { TimedFrame } from "@/lib/kernel/tracking";
-import type { SwingReport } from "@/lib/sports/golf/biomechanics";
+import type { MarkId, SwingReport } from "@/lib/sports/golf/biomechanics";
 import { spineLine } from "@/lib/sports/golf/evidence";
 import {
   evaluateGolfRules,
@@ -30,6 +31,8 @@ export type SwingViewResult = {
   frames: TimedFrame[];
   aspect: number;
   url: string;
+  /** Move one mark; ignored if it would put the three out of order. */
+  setMark: (id: MarkId, tMs: number) => void;
 };
 
 /*
@@ -286,6 +289,14 @@ export function GolfResultsSection({
       ) : null}
 
       <SwingReadings dtl={dtl} face={face} />
+
+      {views.map((v) => (
+        <ClubPathPanel
+          key={`${v.name}|${v.result.url}`}
+          name={v.name}
+          result={v.result}
+        />
+      ))}
 
       <DetailsDisclosure label="See the swing timeline">
         {views.map((v) => (

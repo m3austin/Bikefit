@@ -1,0 +1,299 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { ClubPathPanel } from "@/components/golf/club-path-panel";
+import type { SwingViewResult } from "@/components/golf/golf-results";
+import type { ClubCapture, ClubFramesState } from "@/components/golf/use-club-frames";
+import { ToastProvider } from "@/components/toast-provider";
+
+const hook = vi.hoisted(() => ({
+  state: { status: "idle" } as ClubFramesState,
+  start: vi.fn(),
+  cancel: vi.fn(),
+}));
+
+vi.mock("@/components/golf/use-club-frames", () => ({
+  useClubFrames: () => hook,
+}));
+
+const WIDTH = 320;
+const HEIGHT = 240;
+
+type Spot = readonly [number, number];
+/** Frames every 100 ms; the club head climbs a straight line. */
+const LINE: readonly Spot[] = Array.from({ length: 8 }, (_, i) => [40 + 30 * i, 200 - 15 * i]);
+/** Out to the top and back to where it started on the last frame. */
+const THERE_AND_BACK: readonly Spot[] = [
+  [40, 200],
+  [40, 200],
+  [90, 170],
+  [140, 140],
+  [190, 110],
+  [130, 140],
+  [75, 180],
+  [40, 200],
+];
+const MARKS = { takeaway: 100, top: 400, impact: 600 };
+
+function capture(spots: readonly Spot[]): ClubCapture {
+  // jsdom has no ImageData, and only these three fields are read.
+  const image = {
+    width: WIDTH,
+    height: HEIGHT,
+    data: new Uint8ClampedArray(WIDTH * HEIGHT * 4),
+  } as unknown as ImageData;
+  return {
+    width: WIDTH,
+    height: HEIGHT,
+    bodyScale: 50,
+    frames: spots.map(([x, y], i) => ({
+      tMs: i * 100,
+      fromMs: i * 100,
+      image,
+      pose: [],
+      pivot: { x: 160, y: 120 },
+      candidates: [
+        { x, y, motion: 10, color: [0, 0, 0], beyond: 0 },
+        { x: 290, y: 20, motion: 4, color: [200, 200, 200], beyond: 0 },
+      ],
+    })),
+  };
+}
+
+const ready = (spots: readonly Spot[] = LINE) => {
+  hook.state = { status: "ready", capture: capture(spots) };
+};
+
+function view(marks: typeof MARKS, setMark: SwingViewResult["setMark"]) {
+  const result = {
+    url: "blob:swing",
+    frames: [],
+    aspect: WIDTH / HEIGHT,
+    report: {
+      phases: { takeawayTMs: marks.takeaway, topTMs: marks.top, impactTMs: marks.impact },
+    },
+    setMark,
+  } as unknown as SwingViewResult;
+  return (
+    <ToastProvider>
+      <ClubPathPanel name="Down the line" result={result} />
+    </ToastProvider>
+  );
+}
+
+function setup(marks = MARKS) {
+  const setMark = vi.fn();
+  const user = userEvent.setup();
+  const rendered = render(view(marks, setMark));
+  return {
+    user,
+    setMark,
+    setMarks: (next: typeof MARKS) => rendered.rerender(view(next, setMark)),
+  };
+}
+
+const photo = () => screen.getByRole("application", { name: /place the club head/i });
+const sketch = () => screen.getByRole("img", { name: /drawing of your club path/i });
+const prompt = () => screen.getByText(/^Tap the club head/);
+const press = ([x, y]: Spot) =>
+  fireEvent.pointerDown(photo(), { isPrimary: true, button: 0, pointerId: 1, clientX: x, clientY: y });
+const release = ([x, y]: Spot) =>
+  fireEvent.pointerUp(photo(), { isPrimary: true, button: 0, pointerId: 1, clientX: x, clientY: y });
+const tap = (at: Spot) => {
+  press(at);
+  release(at);
+};
+/** Taps on the takeaway, top, and impact frames, which the panel steps through. */
+const tapThree = (spots: readonly Spot[] = LINE) => {
+  for (const i of [1, 4, 6]) tap(spots[i]!);
+};
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+
+beforeEach(() => {
+  hook.state = { status: "idle" };
+  hook.start.mockReset();
+  hook.cancel.mockReset();
+  const context = new Proxy(
+    { measureText: () => ({ width: 10 }) },
+    { get: (target, key) => Reflect.get(target, key) ?? (() => {}), set: () => true },
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+    context as unknown as CanvasRenderingContext2D,
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, WIDTH, HEIGHT),
+  );
+  HTMLElement.prototype.setPointerCapture = () => {};
+  HTMLElement.prototype.hasPointerCapture = () => false;
+  HTMLElement.prototype.releasePointerCapture = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("ClubPathPanel before the frames are ready", () => {
+  it("starts reading from the idle state", async () => {
+    const { user } = setup();
+    await user.click(button("Trace my club"));
+    expect(hook.start).toHaveBeenCalledWith(MARKS);
+  });
+
+  it("shows progress and can cancel", async () => {
+    hook.state = { status: "capturing", progress: 0.4 };
+    const { user } = setup();
+    expect(screen.getByRole("progressbar", { name: /reading your swing frames/i })).toHaveAttribute(
+      "aria-valuenow",
+      "40",
+    );
+    await user.click(button("Cancel"));
+    expect(hook.cancel).toHaveBeenCalledOnce();
+  });
+
+  it("offers another try after a failure", async () => {
+    hook.state = { status: "failed" };
+    const { user } = setup();
+    expect(screen.getByRole("alert")).toHaveTextContent(/couldn't read the frames/i);
+    await user.click(button("Try again"));
+    expect(hook.start).toHaveBeenCalledWith(MARKS);
+  });
+});
+
+describe("ClubPathPanel tracing", () => {
+  beforeEach(() => ready());
+
+  it("walks through three taps and then shows the path", () => {
+    setup();
+    expect(prompt()).toHaveTextContent("1 of 3: takeaway");
+    expect(screen.queryByText("Backswing")).not.toBeInTheDocument();
+    tap(LINE[1]!);
+    expect(prompt()).toHaveTextContent("2 of 3: top");
+    tap(LINE[4]!);
+    expect(prompt()).toHaveTextContent("3 of 3: impact");
+    tap(LINE[6]!);
+    expect(prompt()).toHaveTextContent("in any frame to correct the path");
+    expect(screen.getByText("Backswing")).toBeInTheDocument();
+    expect(within(sketch()).getByText("Start")).toBeInTheDocument();
+  });
+
+  it("places with the keyboard, once per key press", () => {
+    setup();
+    const enter = (repeat = false) => fireEvent.keyDown(photo(), { key: "Enter", repeat });
+    fireEvent.keyDown(photo(), { key: "ArrowLeft" });
+    enter(true);
+    expect(prompt()).toHaveTextContent("1 of 3");
+    enter();
+    expect(prompt()).toHaveTextContent("2 of 3");
+    // The first press on a new frame only shows the crosshair.
+    enter();
+    expect(prompt()).toHaveTextContent("2 of 3");
+    enter(true);
+    enter(true);
+    expect(prompt()).toHaveTextContent("2 of 3");
+    enter();
+    expect(prompt()).toHaveTextContent("3 of 3");
+  });
+
+  it("places nothing when the finger lifts outside the picture", () => {
+    setup();
+    press(LINE[1]!);
+    release([WIDTH + 40, 100]);
+    expect(prompt()).toHaveTextContent("1 of 3");
+    expect(screen.queryByRole("button", { name: "Start over" })).not.toBeInTheDocument();
+  });
+
+  it("undoes a removal without losing a point added since", async () => {
+    const { user } = setup();
+    tapThree();
+    const forward = () => user.click(button("Step forward"));
+    const back = () => user.click(button("Step back"));
+
+    await user.click(button("takeaway"));
+    await forward();
+    tap(LINE[2]!);
+    await user.click(button("Remove this point"));
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete it" }));
+    const deleted = await screen.findByText(/^Deleted the point at 0\.20 s$/, { selector: "li *" });
+
+    await forward();
+    tap(LINE[3]!);
+    await user.click(
+      within(deleted.closest("li")!).getByRole("button", { name: "Undo" }),
+    );
+
+    expect(screen.getByRole("slider")).toHaveAttribute("aria-valuetext", "0.30 s");
+    expect(button("Remove this point")).toBeInTheDocument();
+    await back();
+    expect(button("Remove this point")).toBeInTheDocument();
+  });
+
+  it("asks before starting over and can undo it", async () => {
+    const { user } = setup();
+    tapThree();
+    await user.click(button("Start over"));
+    const dialog = screen.getByRole("alertdialog", { name: /delete your club trace/i });
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(prompt()).toHaveTextContent("correct the path");
+
+    await user.click(button("Start over"));
+    await user.click(screen.getByRole("button", { name: "Delete it" }));
+    expect(prompt()).toHaveTextContent("1 of 3");
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(prompt()).toHaveTextContent("correct the path");
+  });
+
+  it("labels Impact only once the path reaches that frame", async () => {
+    const { user } = setup();
+    tap(LINE[1]!);
+    tap(LINE[4]!);
+    await user.click(button("Step back"));
+    tap(LINE[5]!);
+    expect(within(sketch()).getByText("Top")).toBeInTheDocument();
+    expect(within(sketch()).queryByText("Impact")).not.toBeInTheDocument();
+    await user.click(button("impact"));
+    tap(LINE[6]!);
+    expect(within(sketch()).getByText("Impact")).toBeInTheDocument();
+  });
+
+  it("offers to read the frames again when a mark leaves them", async () => {
+    const { user, setMarks } = setup();
+    expect(screen.queryByRole("button", { name: "Read the frames again" })).not.toBeInTheDocument();
+    const moved = { ...MARKS, impact: 900 };
+    setMarks(moved);
+    await user.click(button("Read the frames again"));
+    expect(hook.start).toHaveBeenCalledWith(moved);
+  });
+
+  it("names the frame slider and reads its value as a time", () => {
+    setup();
+    const slider = screen.getByRole("slider", { name: "Frame" });
+    expect(slider).toHaveAttribute("aria-valuetext", "0.10 s");
+    fireEvent.click(button("Step forward"));
+    expect(slider).toHaveAttribute("aria-valuetext", "0.20 s");
+  });
+});
+
+describe("ClubPathPanel impact suggestion", () => {
+  it("moves the impact mark only when asked", async () => {
+    ready(THERE_AND_BACK);
+    const { user, setMark } = setup();
+    tapThree(THERE_AND_BACK);
+    const move = button("Move impact to 0.70 s");
+    expect(setMark).not.toHaveBeenCalled();
+    await user.click(button("Show that frame"));
+    expect(setMark).not.toHaveBeenCalled();
+    await user.click(move);
+    expect(setMark).toHaveBeenCalledExactlyOnceWith("impact", 700);
+  });
+});

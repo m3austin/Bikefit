@@ -344,3 +344,43 @@ flowchart TD
 - Scores always stay visible. A failed check withholds the tip, never the numbers.
 - Moving a mark replaces that clip's saved result instead of adding another.
 - Time at the top, torso tilt and hip shift are shown without a score.
+
+### Trace my club (optional, one panel per view)
+
+```mermaid
+flowchart TD
+    A[See your club's path] -->|Trace my club| B[Read the swing frames, progress bar]
+    B -->|Cancel| A
+    B --> C{Frames read?}
+    C -- No --> C1[Say so, Try again]
+    C1 --> B
+    C -- Yes --> D[Tap the club head: takeaway, top, impact]
+    D -->|Head hidden| D1[Step a frame either way]
+    D1 --> D
+    D --> E[Path over the frame and as a drawing]
+    E --> F{Any guesses?}
+    F -- Yes --> F1[Go to the least sure frame]
+    F1 --> G
+    E --> G[Tap any frame to add or replace a point]
+    G --> E
+    E -->|Remove this point, confirm, Undo| E
+    E -->|Start over, confirm, Undo| D
+    E --> K{Mark moved outside the frames read?}
+    K -- Yes --> K1[Offer to read the frames again, points cleared]
+    K1 --> B
+    E --> H{Club head closest to its start at a different time than impact?}
+    H -- Yes --> H1[Offer to move the impact mark]
+    H1 -->|Golfer presses the button| H2[Mark moves, results recalculate]
+    H2 --> E
+```
+
+- Frames are captured only on request, stay on the device, and are not saved.
+  Removing or changing the clip drops them, and so does Analyze again.
+- The captured stretch is fixed when tracing starts, so moving a mark keeps the taps.
+- Solid line: fairly sure. Dashed: a guess. The downswing is thicker than the
+  backswing and a different color. The path runs from the first tap to the last.
+- Touch shows a magnifier above the finger; the point lands on lift, and
+  lifting outside the picture places nothing. A keyboard
+  moves a crosshair with the arrow keys and places with Enter or Space.
+- No degrees, speed or clubface: one camera cannot measure them, and the panel says so.
+- The impact mark never moves by itself.
