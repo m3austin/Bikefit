@@ -11,6 +11,8 @@ import {
   extractMeasuredSwing,
 } from "@/lib/sports/golf/rules";
 import type { SwingReport } from "@/lib/sports/golf/biomechanics";
+import { evidenceFrames, TIP_EVIDENCE } from "@/lib/sports/golf/evidence";
+import { REFERENCES } from "@/lib/references";
 
 /*
  * Content-shape and engine-contract guards for GolfFit, mirroring the
@@ -19,7 +21,10 @@ import type { SwingReport } from "@/lib/sports/golf/biomechanics";
  * than hardcoding numbers, so replacing the placeholders keeps them green.
  */
 
-const CONTENT_TEXT = JSON.stringify(GOLF_DRILLS) + JSON.stringify(GOLF_RULES);
+const CONTENT_TEXT =
+  JSON.stringify(GOLF_DRILLS) +
+  JSON.stringify(GOLF_RULES) +
+  JSON.stringify(TIP_EVIDENCE);
 
 const BANNED_WORDS = [
   "prescription",
@@ -104,9 +109,15 @@ function report(overrides: Partial<SwingReport>): SwingReport {
       impactTMs: 1700,
       followTMs: 2100,
     },
+    preImpactTMs: 1620,
+    timeAtTopMs: 120,
     tempoRatio: 2.7,
     spineAtAddressDeg: 12,
+    spineAtTopDeg: 13,
+    spineAtPreImpactDeg: 14,
+    spineAtImpactDeg: 15,
     spineChangeDeg: 4,
+    peakTMs: { spineChange: 1650, headDrift: 1400, hipSlide: 1650 },
     headDriftPct: 8,
     shoulderTurnPct: null,
     hipTurnPct: null,
@@ -117,6 +128,26 @@ function report(overrides: Partial<SwingReport>): SwingReport {
     ...overrides,
   };
 }
+
+describe("tip evidence", () => {
+  it("backs every rule with two frames, real sources, and a next check", () => {
+    const pose = Array.from({ length: 33 }, (_, i) => ({
+      x: i / 33,
+      y: i / 33,
+      z: 0,
+      visibility: 1,
+    }));
+    const frames = [{ tMs: 0, frame: pose }];
+    expect(Object.keys(TIP_EVIDENCE).sort()).toEqual(
+      GOLF_RULES.map((r) => r.id).sort(),
+    );
+    for (const [id, e] of Object.entries(TIP_EVIDENCE)) {
+      expect(evidenceFrames(e, report({}), frames, "watch"), id).toHaveLength(2);
+      expect(e.nextCheck.length, id).toBeGreaterThan(20);
+      for (const s of e.sources) expect(REFERENCES[s].url, s).toBeDefined();
+    }
+  });
+});
 
 describe("golf rules engine", () => {
   it("merges DTL and face-on reports, DTL first for shared metrics", () => {

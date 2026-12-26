@@ -300,13 +300,15 @@ export async function putFit(fit: StoredFit): Promise<void> {
 // --- Saved analyses (progress comparison) -----------------------------------
 
 /** Save a completed analysis. Auto-called after each analysis so the next one
- * of the same sport+variant can compare against it. */
+ * of the same sport+variant can compare against it. Pass an earlier row's `id`
+ * to replace it (the same clip, corrected) instead of adding another. */
 export async function saveAnalysis(
   record: Omit<SavedAnalysis, "id" | "createdAt">,
+  id: string = crypto.randomUUID(),
 ): Promise<SavedAnalysis> {
   const row: SavedAnalysis = {
     ...record,
-    id: crypto.randomUUID(),
+    id,
     createdAt: Date.now(),
   };
   await (await db()).analyses.put(row);

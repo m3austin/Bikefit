@@ -58,6 +58,11 @@ export type ScoreDashboardProps = {
    * unit (a swing, a squat, a gait). */
   historySport?: string;
   historyVariant?: string;
+  /** Identifies the footage, so correcting a result replaces its record. */
+  historyClip?: string;
+  /** Shown in place of the tip when there is no tip we can stand behind, so
+   * an untrusted clip never reads as "everything is in range". */
+  tipNote?: string;
   /** Banners rendered above the score (confidence, data-quality warnings). */
   banners?: React.ReactNode;
   /** Result confidence. When below "high", a banner leads with the caveat and
@@ -159,12 +164,19 @@ export function ScoreDashboard({
   rabbitHoleHref = "/method",
   historySport,
   historyVariant,
+  historyClip,
+  tipNote,
   banners,
   confidence,
   children,
 }: ScoreDashboardProps) {
   const board = React.useMemo(() => buildScoreBoard(metrics), [metrics]);
-  const { previous } = useAnalysisHistory(historySport, historyVariant, board);
+  const { previous } = useAnalysisHistory(
+    historySport,
+    historyVariant,
+    board,
+    historyClip,
+  );
 
   return (
     <section className="flex flex-col gap-8 border-t border-line pt-8">
@@ -274,12 +286,21 @@ export function ScoreDashboard({
         <h3 className="text-lg font-semibold text-ink">
           Considerations
         </h3>
-        <FitRecommendations
-          primary={primary}
-          secondary={secondary}
-          drillsBase={drillsBase}
-          allClearNote={allClearNote}
-        />
+        {tipNote && !primary ? (
+          <p
+            role="status"
+            className="rounded-md border border-line bg-surface p-5 text-sm leading-relaxed text-ink"
+          >
+            {tipNote}
+          </p>
+        ) : (
+          <FitRecommendations
+            primary={primary}
+            secondary={secondary}
+            drillsBase={drillsBase}
+            allClearNote={allClearNote}
+          />
+        )}
       </div>
 
       {children}

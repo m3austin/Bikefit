@@ -22,6 +22,9 @@ export type AngleHighlight = {
   valueText: string;
   /** Landmark indices: [a, b, c] interior angle at b, or [a, b] a segment. */
   points: number[];
+  /** Draw through these normalized points instead, for a measurement taken
+   * between landmarks (the midpoint of both shoulders, say). */
+  path?: Point2[];
   tone: ScoreTone;
 };
 

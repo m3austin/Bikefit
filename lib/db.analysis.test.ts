@@ -54,6 +54,23 @@ describe("saved analyses", () => {
     expect(latest?.overall).toBe(8);
   });
 
+  it("replaces a corrected clip and still finds the swing before it", async () => {
+    const row = (overall: number) => ({
+      sport: "golf",
+      variant: "swing",
+      overall,
+      metrics: [],
+    });
+    const before = await saveAnalysis(row(5));
+    await tick();
+    const mine = await saveAnalysis(row(6));
+    await tick();
+    await saveAnalysis(row(7), mine.id);
+    expect(await listAnalyses("golf")).toHaveLength(2);
+    expect((await latestAnalysis("golf", "swing"))?.overall).toBe(7);
+    expect((await latestAnalysis("golf", "swing", mine.id))?.id).toBe(before.id);
+  });
+
   it("scopes strictly by sport and variant", async () => {
     await saveAnalysis({ sport: "golf", variant: "swing", overall: 7, metrics: [] });
     await saveAnalysis({ sport: "lifting", variant: "squat", overall: 5, metrics: [] });

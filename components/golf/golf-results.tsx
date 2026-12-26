@@ -1,3 +1,7 @@
+"use client";
+
+import { GolfTipEvidence, SwingReadings } from "@/components/golf/swing-readings";
+import type { RecheckState } from "@/components/golf/use-swing-recheck";
 import { DetailsDisclosure } from "@/components/kernel/details-disclosure";
 import { ScoreDashboard } from "@/components/kernel/score-dashboard";
 import { formatDeg, formatRatio } from "@/lib/format";
@@ -5,13 +9,28 @@ import type { MetricInput } from "@/lib/kernel/dashboard";
 import { poseAt, type KeyFrameSpec } from "@/lib/kernel/keyframes";
 import { toneForVerdict } from "@/lib/kernel/scoring";
 import type { TimedFrame } from "@/lib/kernel/tracking";
-import { LANDMARK } from "@/lib/pose-model";
 import type { SwingReport } from "@/lib/sports/golf/biomechanics";
+import { spineLine } from "@/lib/sports/golf/evidence";
 import {
   evaluateGolfRules,
   extractMeasuredSwing,
   type GolfMetricVerdict,
 } from "@/lib/sports/golf/rules";
+import {
+  trustedReport,
+  type SwingCheck,
+} from "@/lib/sports/golf/swing-check";
+
+/** One analyzed view: the full report, and the second look at its marks. */
+export type SwingViewResult = {
+  report: SwingReport;
+  /** Null until the second look finishes, or when it failed. */
+  check: SwingCheck | null;
+  recheckStatus: RecheckState["status"];
+  frames: TimedFrame[];
+  aspect: number;
+  url: string;
+};
 
 /*
  * GolfFit results, on the shared score dashboard: an overall technique score,
@@ -66,9 +85,13 @@ function PhaseSummary({ report, title }: { report: SwingReport; title: string })
   const p = report.phases;
   const s = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
   const rows = [
-    { label: "Address", value: s(p.addressTMs) },
+    { label: "Setup", value: s(p.addressTMs) },
     { label: "Takeaway", value: s(p.takeawayTMs) },
     { label: "Top", value: s(p.topTMs) },
+    {
+      label: "Pre-impact",
+      value: report.preImpactTMs === null ? "n/a" : s(report.preImpactTMs),
+    },
     { label: "Impact", value: s(p.impactTMs) },
     { label: "Finish", value: s(p.followTMs) },
     {
@@ -79,7 +102,7 @@ function PhaseSummary({ report, title }: { report: SwingReport; title: string })
   return (
     <div className="flex flex-col gap-2">
       <h4 className="text-sm font-medium text-ink">{title}</h4>
-      <dl className="grid grid-cols-3 gap-3 sm:grid-cols-6">
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {rows.map((row) => (
           <div
             key={row.label}
@@ -98,44 +121,43 @@ function PhaseSummary({ report, title }: { report: SwingReport; title: string })
   );
 }
 
-/** Address, top, and impact from the down-the-line view, with the spine
- * segment traced. DTL is where posture reads best; the face view drives the
- * turn numbers but is a weaker still. */
+/** The spine angle at setup, top, pre-impact and impact, each measured at
+ * that moment, with the torso line traced. */
 function buildGolfKeyFrames(
   report: SwingReport,
   frames: readonly TimedFrame[],
   spineTone: ReturnType<typeof toneForVerdict>,
 ): KeyFrameSpec[] {
   const p = report.phases;
-  const spine = [LANDMARK.LEFT_SHOULDER, LANDMARK.LEFT_HIP];
-  const moments: Array<{ tMs: number; label: string; caption: string; value: string }> = [
+  const moments = [
     {
       tMs: p.addressTMs,
-      label: "Address",
-      caption: "Your setup posture, the angle everything else is measured against.",
-      value:
-        report.spineAtAddressDeg === null
-          ? "n/a"
-          : formatDeg(report.spineAtAddressDeg),
+      label: "Setup",
+      caption: "Your starting posture, the angle everything else is measured against.",
+      deg: report.spineAtAddressDeg,
     },
     {
       tMs: p.topTMs,
       label: "Top of backswing",
-      caption: "The turn is loaded here; ideally your spine tilt has held.",
-      value: "held",
+      caption: "Fully turned. Compare the torso angle with your setup.",
+      deg: report.spineAtTopDeg,
+    },
+    {
+      tMs: report.preImpactTMs,
+      label: "Pre-impact",
+      caption: "Hands most of the way down, just before the strike.",
+      deg: report.spineAtPreImpactDeg,
     },
     {
       tMs: p.impactTMs,
       label: "Impact",
       caption: "Where the club meets the ball, and where posture pays off.",
-      value:
-        report.spineChangeDeg === null
-          ? "n/a"
-          : `Δ ${formatDeg(report.spineChangeDeg)}`,
+      deg: report.spineAtImpactDeg,
     },
   ];
   const specs: KeyFrameSpec[] = [];
   for (const m of moments) {
+    if (m.tMs === null) continue;
     const landmarks = poseAt(frames, m.tMs);
     if (!landmarks) continue;
     specs.push({
@@ -143,73 +165,132 @@ function buildGolfKeyFrames(
       label: m.label,
       caption: m.caption,
       landmarks,
-      highlights: [
-        { label: "Spine", valueText: m.value, points: spine, tone: spineTone },
-      ],
+      highlights:
+        m.deg === null
+          ? []
+          : [
+              {
+                label: "Torso",
+                valueText: formatDeg(m.deg),
+                tone: spineTone,
+                ...spineLine(landmarks),
+              },
+            ],
     });
   }
   return specs;
 }
 
-export function GolfResultsSection({
-  dtlReport,
-  faceReport,
-  dtlFrames,
-  faceFrames,
-  dtlUrl,
-  faceUrl,
-  aspect,
+function ClipNotes({
+  views,
 }: {
-  dtlReport: SwingReport | null;
-  faceReport: SwingReport | null;
-  dtlFrames?: TimedFrame[];
-  faceFrames?: TimedFrame[];
-  dtlUrl?: string;
-  faceUrl?: string;
-  aspect?: number;
+  views: ReadonlyArray<{ name: string; result: SwingViewResult }>;
 }) {
-  if (!dtlReport && !faceReport) return null;
+  const notes = views.flatMap(({ name, result }) => {
+    if (result.recheckStatus === "failed") {
+      return [
+        `${name}: we couldn't take a second look at your three frames, so these numbers come from a single pass.`,
+      ];
+    }
+    return (result.check?.issues ?? []).map((i) => `${name}: ${i.message}`);
+  });
+  if (notes.length === 0) return null;
+  return (
+    <div
+      role="note"
+      aria-label="Clip checks"
+      className="flex flex-col gap-2 rounded-md border border-warn/50 bg-warn/10 p-4"
+    >
+      <p className="text-sm font-medium text-ink">
+        Treat these numbers as rough
+      </p>
+      <ul className="flex flex-col gap-1">
+        {notes.map((n) => (
+          <li key={n} className="text-sm leading-relaxed text-ink-muted">
+            {n}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
-  const values = extractMeasuredSwing(dtlReport, faceReport);
-  const { primary, secondary, verdicts } = evaluateGolfRules(values);
-
+export function GolfResultsSection({
+  dtl,
+  face,
+}: {
+  dtl: SwingViewResult | null;
+  face: SwingViewResult | null;
+}) {
   // Key frames come from the down-the-line view when present (best for
   // posture), else the face-on view.
+  const shown = dtl ?? face;
+  const { verdicts } = evaluateGolfRules(
+    extractMeasuredSwing(dtl?.report, face?.report),
+  );
   const spineTone = toneForVerdict(
     verdicts.find((v) => v.id === "spineChange")?.verdict ?? "in_range",
   );
-  let keyFrames: KeyFrameSpec[] | undefined;
-  let videoUrl: string | undefined;
-  if (dtlReport && dtlFrames && dtlUrl) {
-    keyFrames = buildGolfKeyFrames(dtlReport, dtlFrames, spineTone);
-    videoUrl = dtlUrl;
-  } else if (faceReport && faceFrames && faceUrl) {
-    keyFrames = buildGolfKeyFrames(faceReport, faceFrames, spineTone);
-    videoUrl = faceUrl;
-  }
+  if (!shown) return null;
+  const keyFrames = buildGolfKeyFrames(shown.report, shown.frames, spineTone);
+
+  // Tips only ever rest on readings that passed the clip checks. The scores
+  // still show everything, under the note that says what to distrust.
+  const trusted = (v: SwingViewResult | null) =>
+    v ? trustedReport(v.report, v.check?.issues ?? []) : null;
+  const tips = { dtl: trusted(dtl), face: trusted(face) };
+  const { primary, secondary } = evaluateGolfRules(
+    extractMeasuredSwing(tips.dtl, tips.face),
+  );
+  const checking = [dtl, face].some((v) => v?.recheckStatus === "running");
+  const withheld = [dtl, face].some((v) => (v?.check?.issues.length ?? 0) > 0);
+  const tipNote = checking
+    ? "Taking a second look at your three frames before suggesting anything."
+    : withheld
+      ? "No tip this time. The clip checks above found a problem, and a tip built on those frames could send you the wrong way. Refilm and we will take another look."
+      : undefined;
+  const tip = checking ? null : primary;
+
+  const views = [
+    ...(dtl ? [{ name: "Down the line", result: dtl }] : []),
+    ...(face ? [{ name: "Face on", result: face }] : []),
+  ];
 
   return (
     <ScoreDashboard
       title="Swing analysis"
       intro="Your swing, scored against sensible ranges. The key moments below are pulled from your video with the measured angles drawn on, so every number has a picture."
       metrics={toMetrics(verdicts)}
-      primary={primary}
-      secondary={secondary}
+      primary={tip}
+      secondary={checking ? [] : secondary}
+      tipNote={tipNote}
       drillsBase="/golf/drills"
       rabbitHoleHref="/method#golf"
       historySport="golf"
       historyVariant="swing"
-      confidence={(dtlReport ?? faceReport)?.confidence ?? null}
+      historyClip={shown.url}
+      confidence={shown.report.confidence}
+      banners={<ClipNotes views={views} />}
       allClearNote="No change to make from these numbers. Go play, and let your strikes have the final say."
       keyFrames={keyFrames}
-      videoUrl={videoUrl}
-      aspect={aspect}
+      videoUrl={shown.url}
+      aspect={shown.aspect}
     >
+      {tip ? (
+        <GolfTipEvidence
+          ruleId={tip.ruleId}
+          dtl={tips.dtl ? dtl : null}
+          face={tips.face ? face : null}
+          tempoFromFace={tips.dtl?.tempoRatio === null}
+        />
+      ) : null}
+
+      <SwingReadings dtl={dtl} face={face} />
+
       <DetailsDisclosure label="See the swing timeline">
-        {dtlReport ? (
-          <PhaseSummary report={dtlReport} title="Down the line" />
-        ) : null}
-        {faceReport ? <PhaseSummary report={faceReport} title="Face on" /> : null}
+        {views.map((v) => (
+          <PhaseSummary key={v.name} report={v.result.report} title={v.name} />
+        ))}
       </DetailsDisclosure>
 
       <p className="max-w-prose text-sm leading-relaxed text-ink-muted">

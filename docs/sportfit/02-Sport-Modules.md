@@ -122,6 +122,13 @@ both, but this is the one to prototype the event-sequence path.
 - Weight transfer / hip slide (face-on).
 - Hip rotation at impact (face-on).
 
+**Swing checks:** takeaway, top and impact can be corrected by hand, and each
+is read a second time before any tip is shown. A clip that fails a check keeps
+its scores but loses its tip. Time at the top, torso tilt from takeaway to
+impact, and hip shift to the top are shown unscored until sourced ranges exist.
+Each tip shows its two frames, its source (or says there is none), and what to
+look for next. Flow 14 in `docs/User-Flows.md`; the club head is not tracked.
+
 **Recommendations/drills:** classic drills mapped to findings (spine-angle
 drills, turn drills, head-still drills). Note the limits honestly: 2D video
 misses a lot a launch monitor or in-person pro sees; this is a helpful check,
