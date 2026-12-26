@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ClubPathPanel } from "@/components/golf/club-path-panel";
@@ -295,7 +295,8 @@ describe("ClubPathPanel impact suggestion", () => {
   it("moves the impact mark only when asked", async () => {
     ready(THERE_AND_BACK);
     const { user, setMark } = setup();
-    tapThree(THERE_AND_BACK);
+    // The third frame offered is where the club comes back, not the early mark.
+    for (const i of [1, 4, 7]) tap(THERE_AND_BACK[i]!);
     const move = button("Move impact to 0.70 s");
     expect(setMark).not.toHaveBeenCalled();
     await user.click(button("Show that frame"));
@@ -362,5 +363,101 @@ describe("ClubPathPanel way down against way up", () => {
     setup();
     tapThree(OUTSIDE);
     expect(heading()).not.toBeInTheDocument();
+  });
+});
+
+describe("ClubPathPanel follow-through and playback", () => {
+  /** THERE_AND_BACK, then up and round to the finish 400 ms after impact. */
+  const FULL: readonly Spot[] = [
+    ...THERE_AND_BACK,
+    [90, 130],
+    [140, 90],
+    [190, 60],
+    [230, 90],
+  ];
+  const FULL_MARKS = { takeaway: 100, top: 400, impact: 700 };
+  let remark: (next: typeof MARKS) => void;
+  const lines = () => sketch().querySelectorAll("polyline");
+  const lastX = () =>
+    Number(
+      [...lines()].at(-1)!.getAttribute("points")!.split(" ").at(-1)!.split(",")[0],
+    );
+  const shownAt = () => screen.getByRole("slider").getAttribute("aria-valuetext");
+  const run = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+  beforeEach(() => {
+    ready(FULL);
+    vi.useFakeTimers();
+    ({ setMarks: remark } = setup(FULL_MARKS));
+    for (const i of [1, 4, 7]) tap(FULL[i]!);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("asks for the finish and carries the path on to it", () => {
+    expect(prompt()).toHaveTextContent("4 of 4: finish");
+    expect(shownAt()).toBe("1.10 s");
+    expect(screen.getByText("Backswing")).toBeInTheDocument();
+    expect(screen.queryByText("Follow-through")).not.toBeInTheDocument();
+    expect(lastX()).toBe(40);
+
+    tap(FULL[11]!);
+    expect(prompt()).toHaveTextContent("in any frame to correct the path");
+    expect(screen.getByText("Follow-through")).toBeInTheDocument();
+    expect(within(sketch()).getByText("Finish")).toBeInTheDocument();
+    expect(lastX()).toBe(230);
+  });
+
+  it("offers the frame where the club meets the ball when the mark is early", () => {
+    fireEvent.click(button("Start over"));
+    fireEvent.click(button("Delete it"));
+    expect(prompt()).toHaveTextContent("1 of 4: takeaway");
+    remark({ ...FULL_MARKS, impact: 600 });
+    tap(FULL[1]!);
+    tap(FULL[4]!);
+    expect(shownAt()).toBe("0.70 s");
+    tap(FULL[7]!);
+    expect(button("Move impact to 0.70 s")).toBeInTheDocument();
+    fireEvent.click(button("impact"));
+    expect(shownAt()).toBe("0.70 s");
+  });
+
+  it("draws the line behind the club head as it plays, then shows it whole", () => {
+    tap(FULL[11]!);
+    fireEvent.click(button("Play swing"));
+    expect(shownAt()).toBe("0.10 s");
+    expect(lines()).toHaveLength(0);
+
+    // A quarter of real speed: 1.3 s of watching is about 0.3 s of swing.
+    run(1300);
+    expect(shownAt()).toBe("0.40 s");
+    expect(lastX()).toBe(190);
+    expect(within(sketch()).queryByText("Impact")).not.toBeInTheDocument();
+
+    run(4000);
+    expect(button("Play swing")).toBeInTheDocument();
+    expect(shownAt()).toBe("1.10 s");
+    expect(lastX()).toBe(230);
+    expect(within(sketch()).getByText("Impact")).toBeInTheDocument();
+  });
+
+  it("plays four times as fast at real speed", () => {
+    fireEvent.click(screen.getByRole("radio", { name: "Real speed" }));
+    fireEvent.click(button("Play swing"));
+    run(330);
+    expect(shownAt()).toBe("0.40 s");
+  });
+
+  it("stops on a press on the picture without placing a point", () => {
+    tap(FULL[11]!);
+    fireEvent.click(button("Play swing"));
+    run(700);
+    tap([300, 10]);
+    expect(button("Play swing")).toBeInTheDocument();
+    expect(shownAt()).toBe("0.20 s");
+    expect(screen.queryByRole("button", { name: "Remove this point" })).not.toBeInTheDocument();
+    run(2000);
+    expect(shownAt()).toBe("0.20 s");
   });
 });

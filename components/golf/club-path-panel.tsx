@@ -1,7 +1,15 @@
 "use client";
 
 import * as React from "react";
-import { ChevronLeft, ChevronRight, RotateCcw, Trash2, X } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Pause,
+  Play,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
 
 import type { SwingViewResult } from "@/components/golf/golf-results";
 import {
@@ -14,6 +22,7 @@ import { Cite } from "@/components/kernel/cite";
 import { useConfirmDelete } from "@/components/fit/use-confirm-delete";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useToast } from "@/components/toast-provider";
 import type { Point2 } from "@/lib/kernel/geometry";
 import { averageColorAt, type PathTap } from "@/lib/kernel/object-path";
@@ -22,11 +31,14 @@ import {
   CLUB_PATH,
   closestReturn,
   compareWayDown,
+  finishFrame,
   frameAt,
   guesses,
+  isFollowThrough,
   leastSure,
   marksMissing,
   shownPath,
+  strikeFrame,
   traceClub,
   type PathRun,
   type WayDown,
@@ -34,8 +46,9 @@ import {
 import { cn } from "@/lib/utils";
 
 /*
- * "Trace my club": tap the club head in three frames and see where it went,
- * over the video and as a plain drawing beside it.
+ * "Trace my club": tap the club head in three frames, and at the finish, and
+ * see where it went, over the video and as a plain drawing beside it. Playing
+ * it draws the line behind the club head as it goes.
  */
 
 const STEPS = ["takeaway", "top", "impact"] as const;
@@ -43,6 +56,13 @@ const STEPS = ["takeaway", "top", "impact"] as const;
 const HALO = "rgba(0,0,0,0.65)";
 const LOUPE_PX = 128;
 const LOUPE_ZOOM = 2.5;
+
+/** PLACEHOLDER: playback speeds, as shares of real speed. */
+const SPEEDS = { slow: 0.25, real: 1 };
+type Speed = keyof typeof SPEEDS;
+/** PLACEHOLDER: longest wait between two screen updates that still counts as
+ * playing time, so a stall does not skip part of the swing. */
+const MAX_TICK_MS = 100;
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 const clamp = (v: number, max: number) => Math.min(max, Math.max(0, v));
@@ -59,8 +79,13 @@ const restoreTaps = (current: PathTap[], taps: readonly PathTap[]) => [
   ...current,
   ...taps.filter((t) => !current.some((c) => c.index === t.index)),
 ];
-/** Backswing and downswing differ in width too, not only in color. */
-const LINE_WIDTH = { back: 1.75, down: 3.5 };
+/** The parts of the swing differ in width too, not only in color. */
+const LINE_WIDTH = { back: 1.75, down: 3.5, through: 2.5 };
+const LINE_STROKE = {
+  back: "stroke-ink-muted",
+  down: "stroke-accent",
+  through: "stroke-ink",
+};
 
 /** The box both pictures share; capped in height so a phone can still scroll. */
 const boxStyle = ({ width, height }: ClubCapture): React.CSSProperties => ({
@@ -78,6 +103,7 @@ function ClubPhoto({
   cross,
   onCross,
   onPlace,
+  onPause,
   describedBy,
 }: {
   capture: ClubCapture;
@@ -88,6 +114,9 @@ function ClubPhoto({
   cross: Point2 | null;
   onCross: (at: Point2) => void;
   onPlace: (at: Point2) => void;
+  /** Set while the swing plays: a press then stops it and places nothing,
+   * because the picture under the finger has already moved on. */
+  onPause: (() => void) | null;
   describedBy: string;
 }) {
   const { width, height } = capture;
@@ -104,7 +133,7 @@ function ClubPhoto({
   } | null>(null);
 
   React.useEffect(() => {
-    const clean = document.createElement("canvas");
+    const clean = cleanRef.current ?? document.createElement("canvas");
     clean.width = width;
     clean.height = height;
     clean.getContext("2d")?.putImageData(frame.image, 0, 0);
@@ -135,7 +164,7 @@ function ClubPhoto({
       ctx.setLineDash(run.solid ? [] : [4 * u, 5 * u]);
       const lineWidth = LINE_WIDTH[run.phase] * u;
       stroke(run, HALO, lineWidth + 2.5 * u);
-      stroke(run, run.phase === "back" ? muted : accent, lineWidth);
+      stroke(run, { back: muted, down: accent, through: ink }[run.phase], lineWidth);
     }
     ctx.setLineDash([]);
 
@@ -231,6 +260,7 @@ function ClubPhoto({
     const placing = e.key === "Enter" || e.key === " ";
     if (!move && !placing) return;
     e.preventDefault();
+    if (onPause) return onPause();
     // A held key must not place point after point.
     if (placing && e.repeat) return;
     const from = cross ?? dot ?? { x: width / 2, y: height / 2 };
@@ -263,6 +293,7 @@ function ClubPhoto({
           onKeyDown={onKeyDown}
           onPointerDown={(e) => {
             if (!e.isPrimary || e.button !== 0) return;
+            if (onPause) return onPause();
             e.currentTarget.setPointerCapture(e.pointerId);
             setPress(locate(e));
           }}
@@ -344,7 +375,7 @@ function ClubSketch({
           key={run.points[0]!.index}
           points={run.points.map((p) => `${p.x},${p.y}`).join(" ")}
           fill="none"
-          className={run.phase === "back" ? "stroke-ink-muted" : "stroke-accent"}
+          className={LINE_STROKE[run.phase]}
           strokeWidth={LINE_WIDTH[run.phase] * u}
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -459,6 +490,10 @@ function ClubTracer({
   const [index, setIndex] = React.useState<number | null>(null);
   const [cross, setCross] = React.useState<Point2 | null>(null);
   const [message, setMessage] = React.useState("");
+  const [playing, setPlaying] = React.useState(false);
+  const [speed, setSpeed] = React.useState<Speed>("slow");
+  /** Where playback is, in video time. */
+  const clock = React.useRef(0);
   const hintId = React.useId();
   const { toast } = useToast();
   const promptRef = React.useRef<HTMLParagraphElement | null>(null);
@@ -483,14 +518,53 @@ function ClubTracer({
     () => (taps.length >= 3 ? traceClub(frames, taps, bodyScale, slow) : []),
     [frames, taps, bodyScale, slow],
   );
+  // The whole path, not only what is drawn: when the impact mark is early, the
+  // return comes after the last tap. Only just past impact, though: after the
+  // finish the golfer lowers the club again.
+  const home = closestReturn(
+    path,
+    marks.takeaway,
+    marks.top,
+    marks.impact + CLUB_PATH.padMs * slow,
+    bodyScale,
+  );
+  const suggestion =
+    home &&
+    home.index !== markAt[2] &&
+    Math.abs(home.tMs - marks.impact) > CLUB_PATH.impactGapMs * slow
+      ? home
+      : null;
+  /** Drawn where the club came back to the ball; the mark itself only moves
+   * when the golfer says so. */
+  const strikeMs = suggestion?.tMs ?? marks.impact;
   const { points, runs } = React.useMemo(
-    () => shownPath(path, marks.top),
-    [path, marks.top],
+    () => shownPath(path, marks.top, strikeMs),
+    [path, marks.top, strikeMs],
   );
   const topAt = markAt[1]!;
-  const impactAt = markAt[2]!;
+  const impactAt = suggestion?.index ?? markAt[2]!;
+  const finishAt = finishFrame(frames, strikeMs, slow);
+  const lastPoint = points[points.length - 1];
+  const finished =
+    lastPoint !== undefined &&
+    isFollowThrough(lastPoint.tMs, strikeMs, slow);
+  /** Playing, the line ends at the frame on screen; otherwise it is whole. */
+  const drawnTo = playing ? current : Infinity;
+  const drawnRuns = React.useMemo(
+    () =>
+      drawnTo === Infinity
+        ? runs
+        : runs
+            .map((r) => ({
+              ...r,
+              points: r.points.filter((p) => p.index <= drawnTo),
+            }))
+            .filter((r) => r.points.length > 1),
+    [runs, drawnTo],
+  );
   const labels = React.useMemo(() => {
-    const at = (index: number) => points.find((p) => p.index === index);
+    const at = (index: number) =>
+      index <= drawnTo ? points.find((p) => p.index === index) : undefined;
     const start = points[0];
     const top = at(topAt);
     const impact = at(impactAt);
@@ -498,24 +572,45 @@ function ClubTracer({
     if (start) found.push({ text: "Start", at: start, below: true });
     if (top) found.push({ text: "Top", at: top });
     if (impact) found.push({ text: "Impact", at: impact });
+    const finish = finished ? at(lastPoint.index) : undefined;
+    if (finish) found.push({ text: "Finish", at: finish });
     return found;
-  }, [points, topAt, impactAt]);
+  }, [points, topAt, impactAt, finished, lastPoint, drawnTo]);
+
+  const firstAt = points[0]?.index ?? 0;
+  const endAt = lastPoint?.index ?? 0;
+  const endMs = frames[endAt]!.fromMs;
+  React.useEffect(() => {
+    if (!playing) return;
+    let last = performance.now();
+    let tick = requestAnimationFrame(function next(now) {
+      const passed = Math.min(MAX_TICK_MS, Math.max(0, now - last));
+      last = now;
+      clock.current += passed * slow * SPEEDS[speed];
+      if (clock.current >= endMs) {
+        setIndex(endAt);
+        setPlaying(false);
+        setMessage("The swing reached the end of the path.");
+        return;
+      }
+      setIndex(frameAt(frames, clock.current));
+      tick = requestAnimationFrame(next);
+    });
+    const onHide = () => {
+      if (document.hidden) setPlaying(false);
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      cancelAnimationFrame(tick);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, [playing, speed, slow, frames, endAt, endMs]);
 
   const tapHere = taps.find((t) => t.index === current);
   const dot = points.find((p) => p.index === current) ?? tapHere ?? null;
-  const guessed = guesses(path, marks);
+  const guessed = guesses(points, marks.takeaway);
   const guessCount = guessed.length;
   const weakest = leastSure(guessed, current) ?? guessed[0];
-  // The whole path, not only what is drawn: when the impact mark is early, the
-  // return comes after the last tap.
-  const home = closestReturn(path, marks.takeaway, marks.top, bodyScale);
-  const suggestion =
-    home &&
-    home.index !== impactAt &&
-    Math.abs(home.tMs - marks.impact) > CLUB_PATH.impactGapMs * slow
-      ? home
-      : null;
-
   const takeawayAt = markAt[0]!;
   const wayDown = React.useMemo(
     () =>
@@ -531,6 +626,8 @@ function ClubTracer({
   );
 
   const step = STEPS[taps.length];
+  const askFinish = !step && !finished && finishAt !== null;
+  const stepCount = STEPS.length + (finishAt === null ? 0 : 1);
 
   const { confirm, dialog } = useConfirmDelete<Removal>({
     getName: (r) => r.name,
@@ -546,8 +643,27 @@ function ClubTracer({
   });
 
   const goTo = (i: number) => {
+    setPlaying(false);
     setIndex(clamp(i, frames.length - 1));
     setCross(null);
+  };
+
+  const playPause = () => {
+    if (playing) {
+      setPlaying(false);
+      setMessage(`Paused at ${seconds(frame.tMs)}.`);
+      return;
+    }
+    const from = current < firstAt || current >= endAt ? firstAt : current;
+    clock.current = frames[from]!.fromMs;
+    setCross(null);
+    setIndex(from);
+    setPlaying(true);
+    setMessage(
+      speed === "slow"
+        ? "Playing at a quarter of real speed."
+        : "Playing at real speed.",
+    );
   };
 
   const place = (at: Point2) => {
@@ -571,10 +687,28 @@ function ClubTracer({
       });
     }
     const upNext = STEPS[next.length];
-    goTo(upNext ? markAt[next.length]! : current);
+    // The third tap draws the path, and the finish is where it can go on to.
+    const onToFinish = taps.length < 3 && next.length === 3 && finishAt !== null;
+    // The mark can be a frame or two off, and there the club is far from the
+    // ball, so offer the frame where it passes the first tap.
+    const strike =
+      upNext === "impact"
+        ? strikeFrame(frames, next[0]!, marks.impact, bodyScale, slow)
+        : null;
+    goTo(
+      upNext
+        ? (strike ?? markAt[next.length]!)
+        : onToFinish
+          ? finishAt
+          : current,
+    );
     setMessage(
       `Club head placed at ${seconds(frame.tMs)}. ${
-        upNext ? `Now the ${upNext}.` : "Path drawn."
+        upNext
+          ? `Now the ${upNext}.`
+          : onToFinish
+            ? "Path drawn. Now the finish."
+            : "Path drawn."
       }`,
     );
   };
@@ -588,11 +722,19 @@ function ClubTracer({
           className="text-sm font-medium text-ink focus:outline-none"
         >
           {step
-            ? `Tap the club head. ${taps.length + 1} of 3: ${step}`
-            : "Tap the club head in any frame to correct the path."}
+            ? `Tap the club head. ${taps.length + 1} of ${stepCount}: ${step}`
+            : askFinish
+              ? `Tap the club head. ${stepCount} of ${stepCount}: finish`
+              : "Tap the club head in any frame to correct the path."}
         </p>
         <p id={hintId} className="text-xs leading-relaxed text-ink-muted">
-          {step ? "Tap the club itself, not its shadow. If the club head is hidden or out of the picture, step a frame either way. " : ""}
+          {step === "impact"
+            ? "Step to where the club meets the ball, then tap the club itself, not its shadow. "
+            : step
+              ? "Tap the club itself, not its shadow. If the club head is hidden or out of the picture, step a frame either way. "
+              : askFinish
+                ? "Step to where the club stops going round, then tap it. Skip this and the path ends at impact. "
+                : ""}
           <span className="max-sm:hidden">
             With a keyboard, move the crosshair with the arrow keys (Shift for
             bigger steps) and press Enter or Space to place it.
@@ -617,21 +759,47 @@ function ClubTracer({
       ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2 sm:items-start">
-        <ClubPhoto
-          capture={capture}
-          frame={frame}
-          runs={runs}
-          labels={labels}
-          dot={dot}
-          cross={cross}
-          onCross={setCross}
-          onPlace={place}
-          describedBy={hintId}
-        />
+        <div className="flex flex-col gap-3">
+          <ClubPhoto
+            capture={capture}
+            frame={frame}
+            runs={drawnRuns}
+            labels={labels}
+            dot={dot}
+            cross={cross}
+            onCross={setCross}
+            onPlace={place}
+            onPause={playing ? playPause : null}
+            describedBy={hintId}
+          />
+          {points.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" onClick={playPause}>
+                {playing ? <Pause /> : <Play />}
+                {playing ? "Pause" : "Play swing"}
+              </Button>
+              <ToggleGroup
+                type="single"
+                aria-label="Playback speed"
+                value={speed}
+                onValueChange={(v) => {
+                  if (v === "slow" || v === "real") setSpeed(v);
+                }}
+              >
+                <ToggleGroupItem value="slow" className="min-h-11">
+                  Slow
+                </ToggleGroupItem>
+                <ToggleGroupItem value="real" className="min-h-11">
+                  Real speed
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+          ) : null}
+        </div>
         <ClubSketch
           capture={capture}
           frame={frame}
-          runs={runs}
+          runs={drawnRuns}
           labels={labels}
           dot={dot}
         />
@@ -668,13 +836,20 @@ function ClubTracer({
       </div>
       {step ? null : (
         <div role="group" aria-label="Jump to" className="flex flex-wrap gap-2">
-          {STEPS.map((id, i) => (
+          {[
+            { id: STEPS[0], at: takeawayAt },
+            { id: STEPS[1], at: topAt },
+            { id: STEPS[2], at: impactAt },
+            ...(finishAt === null
+              ? []
+              : [{ id: "finish", at: finished ? endAt : finishAt }]),
+          ].map(({ id, at }) => (
             <Button
               key={id}
               type="button"
               variant="outline"
               className="capitalize"
-              onClick={() => goTo(markAt[i]!)}
+              onClick={() => goTo(at)}
             >
               {id}
             </Button>
@@ -730,7 +905,7 @@ function ClubTracer({
       {wayDown ? <WayDownReading wayDown={wayDown} onShow={goTo} /> : null}
 
       <div className="flex flex-wrap gap-2">
-        {tapHere && taps.length > 3 ? (
+        {tapHere && taps.length > 3 && !playing ? (
           <Button
             type="button"
             variant="ghost"
@@ -772,6 +947,12 @@ function ClubTracer({
               <span aria-hidden="true" className="h-1 w-6 rounded-full bg-accent" />
               Downswing
             </span>
+            {finished ? (
+              <span className="flex items-center gap-2">
+                <span aria-hidden="true" className="h-0.5 w-6 rounded-full bg-ink" />
+                Follow-through
+              </span>
+            ) : null}
           </p>
           <p className="text-sm text-ink-muted">
             Solid means fairly sure, dashed is a guess. Check it against the
@@ -825,8 +1006,9 @@ export function ClubPathPanel({
       {state.status === "idle" ? (
         <>
           <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
-            Tap the club head in three frames and the app draws where it went.
-            Your video stays on this device.
+            Tap the club head in a few frames and the app draws where it went,
+            from takeaway to finish. Then play it and watch the line follow the
+            club. Your video stays on this device.
           </p>
           <Button type="button" className="self-start" onClick={() => start(marks)}>
             Trace my club

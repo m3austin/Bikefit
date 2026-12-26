@@ -108,3 +108,18 @@ duplicates dropped, and released on unmount.
 
 Speed, degrees, clubface, swing plane lines, comparing two traces, saving or
 sharing the picture.
+
+## Added 2026-12-26: follow-through and playback
+
+- Frames are kept for 700 ms after impact, every 33 ms once past the strike, so
+  at most 18 more pictures are held. A fourth, optional tap at the finish says
+  where the swing ends; without it the path stops at impact as before.
+- After the second tap, the app offers the frame where the fastest movement
+  passes through the first tapped spot. On the real clip the impact mark was two
+  frames early, and a tap there sent the line to the golfer's feet.
+- **Play swing** steps through the frames already read, at a quarter of real
+  speed or at real speed, and draws the line up to the frame on screen.
+- Checked on one real 30 fps clip against positions read by eye: with four taps,
+  19 of the 20 visible frames in the 0.7 s after impact, one of them the tap
+  itself, were within 0.2 torso lengths. The miss is where the club passes behind the body, and it
+  is drawn as a guess.

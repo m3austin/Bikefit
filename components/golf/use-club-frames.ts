@@ -16,6 +16,7 @@ import {
   CLUB_PATH,
   clubWindow,
   fineTimes,
+  followTimes,
   pictureRegion,
   pivotOf,
   probeTimes,
@@ -72,15 +73,19 @@ async function captureSwing(
     if (signal.aborted) return null;
     const clipEndMs = video.duration * 1000;
     const window_ = clubWindow(marks, clipEndMs, slow);
-    const inWindow = poses
-      .filter((f) => f.tMs >= window_.fromMs && f.tMs <= window_.toMs)
-      .map((f) => f.frame);
-    const torsos = inWindow
+    const after = followTimes(window_, marks.impact, clipEndMs, slow);
+    const posesUntil = (toMs: number) =>
+      poses
+        .filter((f) => f.tMs >= window_.fromMs && f.tMs <= toMs)
+        .map((f) => f.frame);
+    const torsos = posesUntil(window_.toMs)
       .map((pose) => torsoLength(pose, aspect))
       .filter((t): t is number => t !== null)
       .sort((a, b) => a - b);
     const torso = torsos[Math.floor(torsos.length / 2)];
-    const region = torso ? pictureRegion(inWindow, aspect, torso) : null;
+    const region = torso
+      ? pictureRegion(posesUntil(after.at(-1) ?? window_.toMs), aspect, torso)
+      : null;
     if (!torso || !region) throw new Error("no body in the swing window");
 
     const sw = region.w * video.videoWidth;
@@ -133,7 +138,7 @@ async function captureSwing(
     // grid still sets the times that speeds are worked out from.
     const markTimes = [marks.takeaway, marks.top, marks.impact];
     const times = [
-      ...grid.map((tMs) => ({ tMs, even: true })),
+      ...[...grid, ...after].map((tMs) => ({ tMs, even: true })),
       ...markTimes.map((tMs) => ({ tMs, even: false })),
     ].sort((a, b) => a.tMs - b.tMs);
     const kept: {
