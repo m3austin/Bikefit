@@ -302,3 +302,42 @@ flowchart TD
 ```
 
 Rules: torque discipline is absolute: the app teaches riders to find the printed spec and use a torque wrench, and NEVER states a numeric torque value (enforced by lib/adjustments.test.ts). All definitions come from lib/glossary.ts, single source. Recheck-style video findings (re-record, in-person assessment) carry no wrench link by design.
+
+---
+
+## Flow 14: Golf swing video (GolfFit)
+
+Either camera view works alone; each has its own slot and its own marks. The
+video never leaves the device.
+
+```mermaid
+flowchart TD
+    A[Choose a swing clip] --> B{Pose tracker loads?}
+    B -- No --> B1[Inline error with Try again]
+    B1 --> B
+    B -- Yes --> C[Analyze this swing]
+    C --> D{Takeaway, top and impact found?}
+    D -- No, but a body was read --> E[Say why, offer the mark editor]
+    D -- No body read --> E1[Say why, suggest refilming]
+    E --> F[Golfer steps through frames and sets all three]
+    F --> G{In order?}
+    G -- No --> G1[Say which mark to move first, keep the old marks]
+    G1 --> F
+    G -- Yes --> H[Scores, key moments, jump buttons]
+    D -- Yes --> H
+    H --> I[Second look at the three frames, tip held back]
+    I --> J{Second look finishes?}
+    J -- No --> J1[Note: single pass only. Tip stays]
+    J -- Yes --> K{Clip checks pass?}
+    K -- Yes --> L[Tip, its two frames, source, next check]
+    K -- One reading affected --> M[Note why. Tips only from the other readings]
+    K -- Whole view affected --> N[Note why. No tip from this view]
+    H --> O[Golfer moves a mark]
+    O --> G
+    O --> P[Undo my marks]
+    P --> H
+```
+
+- Scores always stay visible. A failed check withholds the tip, never the numbers.
+- Moving a mark replaces that clip's saved result instead of adding another.
+- Time at the top, torso tilt and hip shift are shown without a score.

@@ -125,12 +125,16 @@ export function KeyFrameFilmstrip({
   videoUrl,
   frames,
   aspect = 1,
+  title = "Your key moments",
+  intro = "Pulled from your video, on your device. The overlay traces the exact angles the analysis measured, so you can see what each number means on your own body.",
 }: {
   /** The local video to pull stills from; omit to render skeleton-only. */
   videoUrl?: string;
   frames: readonly KeyFrameSpec[];
   /** Video width / height, to keep the figure undistorted. */
   aspect?: number;
+  title?: string;
+  intro?: string;
 }) {
   const times = React.useMemo(() => frames.map((f) => f.tMs), [frames]);
   const captured = useCapturedFrames(videoUrl, times);
@@ -144,11 +148,9 @@ export function KeyFrameFilmstrip({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <h3 className="text-lg font-semibold text-ink">Your key moments</h3>
+        <h3 className="text-lg font-semibold text-ink">{title}</h3>
         <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
-          Pulled from your video, on your device. The overlay traces the exact
-          angles the analysis measured, so you can see what each number means
-          on your own body.
+          {intro}
         </p>
       </div>
       <div className="-mx-1 flex gap-4 overflow-x-auto px-1 pb-2">

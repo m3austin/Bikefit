@@ -154,6 +154,10 @@ export const SWING_SEGMENTATION = {
   settleFraction: 0.15,
   /** Address-to-impact must take at least this long to be a real swing. */
   minSwingMs: 400,
+  /** The hands count as "at the top" within this fraction of torso length. */
+  atTopFrac: 0.08,
+  /** Pre-impact: the hands have come this much of the way down. */
+  preImpactDropFrac: 0.75,
 };
 
 export type SwingPhases = {
@@ -343,16 +347,38 @@ export type SwingPhaseTimes = {
   followTMs: number;
 };
 
+/** The three moments every timing and posture number hangs on. The app finds
+ * them; the golfer can move them. */
+export const MARK_IDS = ["takeaway", "top", "impact"] as const;
+export type MarkId = (typeof MARK_IDS)[number];
+/** Video times in ms. */
+export type SwingMarks = Record<MarkId, number>;
+
 export type SwingReport = {
   view: SwingView;
   sampleCount: number;
   analyzedMs: number;
   phases: SwingPhaseTimes;
+  /** Hands most of the way down, before impact; null when never seen. */
+  preImpactTMs: number | null;
+  /** How long the hands stay close to their top position. Hands only: the
+   * club can still be moving while the hands wait. */
+  timeAtTopMs: number | null;
   /** Backswing time over downswing time; the classic smooth swing sits near 3. */
   tempoRatio: number | null;
   /** DTL-meaningful. */
   spineAtAddressDeg: number | null;
+  spineAtTopDeg: number | null;
+  spineAtPreImpactDeg: number | null;
+  spineAtImpactDeg: number | null;
+  /** Biggest change from address ANYWHERE from takeaway to impact. */
   spineChangeDeg: number | null;
+  /** When each biggest-change reading peaked, so a tip can show its frame. */
+  peakTMs: {
+    spineChange: number | null;
+    headDrift: number | null;
+    hipSlide: number | null;
+  };
   /** Both views: max nose drift from address, percent of torso length. */
   headDriftPct: number | null;
   /** Face-on-meaningful turn proxies (apparent-width shrink, percent). */
@@ -370,16 +396,94 @@ export type SwingAnalysis =
   | { ok: true; report: SwingReport }
   | { ok: false; reason: string };
 
+/** Backswing time over downswing time; null for zero or reversed intervals. */
+export function tempoFromMarks(marks: SwingMarks): number | null {
+  const backswingMs = marks.top - marks.takeaway;
+  const downswingMs = marks.impact - marks.top;
+  return backswingMs > 0 && downswingMs > 0 ? backswingMs / downswingMs : null;
+}
+
+/** The first sample after the top with the hands most of the way down. A share
+ * of the drop, not a body height: where hands hang against the hips varies
+ * with build, posture and club. */
+function preImpactIndex(
+  samples: readonly GolfTimedMetrics[],
+  phases: SwingPhases,
+): number | null {
+  const top = samples[phases.topIdx]?.metrics.wristPos;
+  const impact = samples[phases.impactIdx]?.metrics.wristPos;
+  if (!top || !impact || impact.y <= top.y) return null;
+  const line =
+    top.y + SWING_SEGMENTATION.preImpactDropFrac * (impact.y - top.y);
+  for (let i = phases.topIdx + 1; i < phases.impactIdx; i++) {
+    const wrist = samples[i]?.metrics.wristPos;
+    if (wrist && wrist.y >= line) return i;
+  }
+  return null;
+}
+
+/** Time the hands spend within a small distance of their top position,
+ * counted outward from the top and stopping at the first departure. */
+function timeAtTop(
+  samples: readonly GolfTimedMetrics[],
+  phases: SwingPhases,
+  torsoLen: number | null,
+): number | null {
+  const top = samples[phases.topIdx]?.metrics.wristPos;
+  if (!top || !torsoLen) return null;
+  const near = (i: number) => {
+    const w = samples[i]?.metrics.wristPos;
+    return (
+      w !== null &&
+      w !== undefined &&
+      Math.hypot(w.x - top.x, w.y - top.y) <=
+        SWING_SEGMENTATION.atTopFrac * torsoLen
+    );
+  };
+  let from = phases.topIdx;
+  let to = phases.topIdx;
+  while (from > phases.takeawayIdx && near(from - 1)) from--;
+  while (to < phases.impactIdx && near(to + 1)) to++;
+  return (samples[to]?.tMs ?? 0) - (samples[from]?.tMs ?? 0);
+}
+
+/** Phases anchored to the golfer's own marks. Address and finish come from
+ * detection when it worked, else from the takeaway mark and the last frame. */
+function phasesFromMarks(
+  samples: readonly GolfTimedMetrics[],
+  marks: SwingMarks,
+  detected: SwingPhases | null,
+): SwingPhases {
+  const nearest = (tMs: number) =>
+    argminIndexBetween(
+      samples.map((s) => Math.abs(s.tMs - tMs)),
+      0,
+      samples.length - 1,
+    );
+  const takeawayIdx = nearest(marks.takeaway);
+  const impactIdx = nearest(marks.impact);
+  return {
+    addressIdx: Math.min(detected?.addressIdx ?? takeawayIdx, takeawayIdx),
+    takeawayIdx,
+    topIdx: nearest(marks.top),
+    impactIdx,
+    followIdx: Math.max(detected?.followIdx ?? samples.length - 1, impactIdx),
+  };
+}
+
 /**
  * The whole GolfFit pipeline over a recorded swing: per-frame metrics
  * (aspect-corrected), phase detection from the wrist track, then metrics
  * anchored to the phases. Every metric is computed when its landmarks were
  * visible, whatever the declared view; the rules decide which to judge.
+ * `marks` are the golfer's own takeaway, top and impact: they replace the
+ * detected ones, and rescue a clip where detection found no swing.
  */
 export function buildSwingReport(
   timedFrames: readonly TimedFrame[],
   aspectRatio: number,
   view: SwingView,
+  marks?: SwingMarks,
 ): SwingAnalysis {
   const samples: GolfTimedMetrics[] = cleanPoseFrames(timedFrames).map((t) => ({
     tMs: t.tMs,
@@ -387,8 +491,18 @@ export function buildSwingReport(
   }));
 
   const detection = detectSwingPhases(samples);
-  if (!detection.ok) return detection;
-  const { phases } = detection;
+  let phases: SwingPhases;
+  if (marks && samples.length > 0) {
+    phases = phasesFromMarks(
+      samples,
+      marks,
+      detection.ok ? detection.phases : null,
+    );
+  } else if (detection.ok) {
+    phases = detection.phases;
+  } else {
+    return detection;
+  }
 
   const at = (i: number) => samples[i]?.metrics;
   const tOf = (i: number) => samples[i]?.tMs ?? 0;
@@ -397,16 +511,17 @@ export function buildSwingReport(
 
   const phaseTimes: SwingPhaseTimes = {
     addressTMs: tOf(phases.addressIdx),
-    takeawayTMs: tOf(phases.takeawayIdx),
-    topTMs: tOf(phases.topIdx),
-    impactTMs: tOf(phases.impactIdx),
+    takeawayTMs: marks?.takeaway ?? tOf(phases.takeawayIdx),
+    topTMs: marks?.top ?? tOf(phases.topIdx),
+    impactTMs: marks?.impact ?? tOf(phases.impactIdx),
     followTMs: tOf(phases.followIdx),
   };
 
-  const backswingMs = phaseTimes.topTMs - phaseTimes.takeawayTMs;
-  const downswingMs = phaseTimes.impactTMs - phaseTimes.topTMs;
-  const tempoRatio =
-    backswingMs > 0 && downswingMs > 0 ? backswingMs / downswingMs : null;
+  const tempoRatio = tempoFromMarks({
+    takeaway: phaseTimes.takeawayTMs,
+    top: phaseTimes.topTMs,
+    impact: phaseTimes.impactTMs,
+  });
 
   // Normalizers from address.
   const torsoLen =
@@ -417,10 +532,17 @@ export function buildSwingReport(
         )
       : null;
 
+  const preImpactIdx = preImpactIndex(samples, phases);
+
   // Max head drift and spine change across the swing proper.
   let headDriftPct: number | null = null;
   let spineChangeDeg: number | null = null;
   let hipSlidePct: number | null = null;
+  const peakTMs: SwingReport["peakTMs"] = {
+    spineChange: null,
+    headDrift: null,
+    hipSlide: null,
+  };
   const spineAtAddress = address?.spineDeg ?? null;
   for (let i = phases.takeawayIdx; i <= phases.impactIdx; i++) {
     const m = at(i);
@@ -433,11 +555,17 @@ export function buildSwingReport(
         ) /
           torsoLen) *
         100;
-      headDriftPct = Math.max(headDriftPct ?? 0, drift);
+      if (headDriftPct === null || drift > headDriftPct) {
+        headDriftPct = drift;
+        peakTMs.headDrift = tOf(i);
+      }
     }
     if (m.spineDeg !== null && spineAtAddress !== null) {
       const change = Math.abs(m.spineDeg - spineAtAddress);
-      spineChangeDeg = Math.max(spineChangeDeg ?? 0, change);
+      if (spineChangeDeg === null || change > spineChangeDeg) {
+        spineChangeDeg = change;
+        peakTMs.spineChange = tOf(i);
+      }
     }
     if (
       m.hipMid &&
@@ -447,7 +575,10 @@ export function buildSwingReport(
     ) {
       const slide =
         (Math.abs(m.hipMid.x - address.hipMid.x) / address.hipSpan) * 100;
-      hipSlidePct = Math.max(hipSlidePct ?? 0, slide);
+      if (hipSlidePct === null || slide > hipSlidePct) {
+        hipSlidePct = slide;
+        peakTMs.hipSlide = tOf(i);
+      }
     }
   }
 
@@ -500,9 +631,16 @@ export function buildSwingReport(
       analyzedMs: lastSample ? lastSample.tMs : 0,
       phases: phaseTimes,
       confidence,
+      preImpactTMs: preImpactIdx === null ? null : tOf(preImpactIdx),
+      timeAtTopMs: timeAtTop(samples, phases, torsoLen),
       tempoRatio,
       spineAtAddressDeg: spineAtAddress,
+      spineAtTopDeg: top?.spineDeg ?? null,
+      spineAtPreImpactDeg:
+        preImpactIdx === null ? null : (at(preImpactIdx)?.spineDeg ?? null),
+      spineAtImpactDeg: at(phases.impactIdx)?.spineDeg ?? null,
       spineChangeDeg,
+      peakTMs,
       headDriftPct,
       shoulderTurnPct,
       hipTurnPct,

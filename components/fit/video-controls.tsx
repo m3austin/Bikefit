@@ -56,6 +56,9 @@ export function VideoControls({
     if (!markerLabels.includes(m.label)) markerLabels.push(m.label);
   }
 
+  const happensOnce = (label: string) =>
+    (markers ?? []).filter((m) => m.label === label).length === 1;
+
   const jumpToNext = (label: string) => {
     const times = (markers ?? [])
       .filter((m) => m.label === label)
@@ -145,8 +148,14 @@ export function VideoControls({
                 size="sm"
                 onClick={() => jumpToNext(label)}
               >
-                <ChevronsRight className="size-4" />
-                Next {label}
+                {happensOnce(label) ? (
+                  <span className="first-letter:uppercase">{label}</span>
+                ) : (
+                  <>
+                    <ChevronsRight className="size-4" />
+                    Next {label}
+                  </>
+                )}
               </Button>
             ))}
           </div>

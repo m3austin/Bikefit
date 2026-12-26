@@ -124,9 +124,11 @@ export function PoseFigure({
     // Highlighted angles.
     for (const h of highlights) {
       const color = toneColor(h.tone, t);
-      const pts = h.points
-        .map((i) => landmarkPoint(landmarks, i))
-        .filter((p): p is NonNullable<typeof p> => p !== null);
+      const pts =
+        h.path ??
+        h.points
+          .map((i) => landmarkPoint(landmarks, i))
+          .filter((p): p is NonNullable<typeof p> => p !== null);
       if (pts.length < 2) continue;
 
       ctx.strokeStyle = color;

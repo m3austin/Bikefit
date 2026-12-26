@@ -73,15 +73,21 @@ function loadFileset(): Promise<Fileset> {
   return filesetPromise;
 }
 
+/** Reads single frames with no memory between them, and finds up to two
+ * people, so a second look at a frame is independent of the first pass. */
+export type StillPoseLandmarkerHandle = {
+  detect: (video: HTMLVideoElement) => PoseFrameResult;
+  close: () => void;
+};
+
 /**
- * Create a fresh lite-model, VIDEO-mode PoseLandmarker. Callers own the
- * instance and must call close() when done with it (e.g. on unmount).
+ * A lite-model landmarker in the given mode.
  *
  * GPU first for speed, CPU as the fallback: some mobile browsers (older
  * Android WebViews, some iOS Safari versions) cannot initialise the WebGL
  * GPU delegate, and slower tracking beats no tracking.
  */
-export async function createPoseLandmarker(): Promise<PoseLandmarkerHandle> {
+async function createLandmarker(runningMode: "VIDEO" | "IMAGE", numPoses: number) {
   const vision = await loadVision();
   const fileset = await loadFileset();
 
@@ -91,22 +97,40 @@ export async function createPoseLandmarker(): Promise<PoseLandmarkerHandle> {
         modelAssetPath: MODEL_URL,
         delegate,
       },
-      runningMode: "VIDEO",
-      numPoses: 1,
+      runningMode,
+      numPoses,
     });
 
-  let landmarker: Awaited<ReturnType<typeof create>>;
   try {
-    landmarker = await create("GPU");
+    return await create("GPU");
   } catch {
-    landmarker = await create("CPU");
+    return await create("CPU");
   }
+}
+
+/**
+ * Create a fresh VIDEO-mode PoseLandmarker. Callers own the instance and must
+ * call close() when done with it (e.g. on unmount).
+ */
+export async function createPoseLandmarker(): Promise<PoseLandmarkerHandle> {
+  const landmarker = await createLandmarker("VIDEO", 1);
 
   return {
     detect: (video, timestampMs) => {
       const result = landmarker.detectForVideo(video, timestampMs);
       return { landmarks: result.landmarks ?? [] };
     },
+    close: () => landmarker.close(),
+  };
+}
+
+/** Create an IMAGE-mode PoseLandmarker for re-reading single frames. Same
+ * ownership rule: the caller must close() it. */
+export async function createStillPoseLandmarker(): Promise<StillPoseLandmarkerHandle> {
+  const landmarker = await createLandmarker("IMAGE", 2);
+
+  return {
+    detect: (video) => ({ landmarks: landmarker.detect(video).landmarks ?? [] }),
     close: () => landmarker.close(),
   };
 }

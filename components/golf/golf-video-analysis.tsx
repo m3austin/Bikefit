@@ -4,16 +4,26 @@ import * as React from "react";
 
 import { VideoDropzone } from "@/components/fit/video-dropzone";
 import { CameraSetupDiagram } from "@/components/kernel/camera-setup";
+import type { TimelineMarker } from "@/components/fit/video-controls";
 import {
   VideoWorkspace,
   type AnalyzeOutcome,
+  type PlayerControls,
 } from "@/components/kernel/video-workspace";
-import { GolfResultsSection } from "@/components/golf/golf-results";
+import {
+  GolfResultsSection,
+  type SwingViewResult,
+} from "@/components/golf/golf-results";
+import { SwingMarkEditor } from "@/components/golf/swing-marks";
+import { useSwingRecheck } from "@/components/golf/use-swing-recheck";
 import type { TimedFrame } from "@/lib/kernel/tracking";
 import {
   buildSwingReport,
+  type SwingMarks,
   type SwingReport,
+  type SwingView,
 } from "@/lib/sports/golf/biomechanics";
+import { checkSwing, completeMarks } from "@/lib/sports/golf/swing-check";
 
 /*
  * GolfFit swing video analysis: a down-the-line view and a face-on view,
@@ -45,80 +55,143 @@ function useVideoSlot() {
   return { slot, select, clear };
 }
 
+function markersFor(report: SwingReport): TimelineMarker[] {
+  const p = report.phases;
+  const markers: TimelineMarker[] = [
+    { tMs: p.addressTMs, label: "setup", tone: "muted" },
+    { tMs: p.takeawayTMs, label: "takeaway", tone: "muted" },
+    { tMs: p.topTMs, label: "top", tone: "accent" },
+  ];
+  if (report.preImpactTMs !== null) {
+    markers.push({
+      tMs: report.preImpactTMs,
+      label: "pre-impact",
+      tone: "muted",
+    });
+  }
+  markers.push(
+    { tMs: p.impactTMs, label: "impact", tone: "accent" },
+    { tMs: p.followTMs, label: "finish", tone: "muted" },
+  );
+  return markers;
+}
+
+/** One pass over a clip: the frames, and the marks the app found in them
+ * (none when it could not find a swing). */
+type Captured = {
+  frames: TimedFrame[];
+  aspect: number;
+  found: SwingMarks | null;
+};
+
+/** Everything one camera view owns: its clip, the marks, and what follows
+ * from them. The report is derived, so moving a mark recalculates it. */
+function useSwingView(view: SwingView) {
+  const { slot, select: selectSlot, clear: clearSlot } = useVideoSlot();
+  const [cap, setCap] = React.useState<Captured | null>(null);
+  const [placed, setPlaced] = React.useState<Partial<SwingMarks>>({});
+
+  const reset = React.useCallback(() => {
+    setCap(null);
+    setPlaced({});
+  }, []);
+  const select = React.useCallback(
+    (file: File) => {
+      reset();
+      selectSlot(file);
+    },
+    [reset, selectSlot],
+  );
+  const clear = React.useCallback(() => {
+    reset();
+    clearSlot();
+  }, [reset, clearSlot]);
+
+  const analyze = React.useCallback(
+    (frames: TimedFrame[], aspect: number): AnalyzeOutcome => {
+      const outcome = buildSwingReport(frames, aspect, view);
+      if (!outcome.ok) {
+        setCap(frames.length > 0 ? { frames, aspect, found: null } : null);
+        return outcome;
+      }
+      const p = outcome.report.phases;
+      setCap({
+        frames,
+        aspect,
+        found: { takeaway: p.takeawayTMs, top: p.topTMs, impact: p.impactTMs },
+      });
+      return { ok: true };
+    },
+    [view],
+  );
+
+  const marks = React.useMemo(
+    () => ({ ...cap?.found, ...placed }),
+    [cap, placed],
+  );
+  const report = React.useMemo(() => {
+    if (!cap) return null;
+    const own = Object.keys(placed).length > 0 ? completeMarks(marks) : null;
+    const outcome = buildSwingReport(
+      cap.frames,
+      cap.aspect,
+      view,
+      own ?? undefined,
+    );
+    return outcome.ok ? outcome.report : null;
+  }, [cap, marks, placed, view]);
+
+  const complete = report ? completeMarks(marks) : null;
+  const recheck = useSwingRecheck(slot?.url, complete);
+  const check =
+    cap && complete && recheck.status === "done"
+      ? checkSwing(complete, recheck.recheck, cap.aspect, view)
+      : null;
+
+  const result: SwingViewResult | null =
+    report && cap && slot
+      ? {
+          report,
+          check,
+          recheckStatus: recheck.status,
+          frames: cap.frames,
+          aspect: cap.aspect,
+          url: slot.url,
+        }
+      : null;
+
+  const workspace = {
+    analyze,
+    onReset: reset,
+    markers: report ? markersFor(report) : undefined,
+    renderControls: cap
+      ? (player: PlayerControls) => (
+          <SwingMarkEditor
+            player={player}
+            marks={marks}
+            placed={placed}
+            onChange={setPlaced}
+          />
+        )
+      : undefined,
+  };
+
+  return { slot, select, clear, result, workspace };
+}
+
+const CAPTURE_HINT =
+  "Good light and a steady phone give the sharpest read. Film at normal speed, at 60 frames a second if your phone offers it. Slow motion can throw off your tempo.";
+
 const TIPS = [
   "One full swing per clip, with a second of stillness at address before you start. The stillness is how the analysis finds your setup.",
-  "Tripod or a propped phone; whole body and club in frame through the finish.",
+  "Tripod or a propped phone at about hand height; whole body and club in frame through the finish.",
+  "Normal speed, not slow motion, and nobody else near you in the picture.",
   "Good, even light. Golf happens outside, which helps.",
 ];
 
-function markersFor(report: SwingReport) {
-  const p = report.phases;
-  return [
-    { tMs: p.addressTMs, label: "address", tone: "muted" as const },
-    { tMs: p.takeawayTMs, label: "takeaway", tone: "muted" as const },
-    { tMs: p.topTMs, label: "top", tone: "accent" as const },
-    { tMs: p.impactTMs, label: "impact", tone: "accent" as const },
-    { tMs: p.followTMs, label: "finish", tone: "muted" as const },
-  ];
-}
-
-type Captured = { frames: TimedFrame[]; aspect: number };
-
 export function GolfVideoAnalysis() {
-  const dtl = useVideoSlot();
-  const face = useVideoSlot();
-  const [dtlReport, setDtlReport] = React.useState<SwingReport | null>(null);
-  const [faceReport, setFaceReport] = React.useState<SwingReport | null>(null);
-  const [dtlCap, setDtlCap] = React.useState<Captured | null>(null);
-  const [faceCap, setFaceCap] = React.useState<Captured | null>(null);
-
-  const selectDtl = React.useCallback(
-    (file: File) => {
-      setDtlReport(null);
-      setDtlCap(null);
-      dtl.select(file);
-    },
-    [dtl],
-  );
-  const clearDtl = React.useCallback(() => {
-    setDtlReport(null);
-    setDtlCap(null);
-    dtl.clear();
-  }, [dtl]);
-  const selectFace = React.useCallback(
-    (file: File) => {
-      setFaceReport(null);
-      setFaceCap(null);
-      face.select(file);
-    },
-    [face],
-  );
-  const clearFace = React.useCallback(() => {
-    setFaceReport(null);
-    setFaceCap(null);
-    face.clear();
-  }, [face]);
-
-  const analyzeDtl = React.useCallback(
-    (frames: TimedFrame[], aspect: number): AnalyzeOutcome => {
-      const outcome = buildSwingReport(frames, aspect, "dtl");
-      if (!outcome.ok) return outcome;
-      setDtlReport(outcome.report);
-      setDtlCap({ frames, aspect });
-      return { ok: true, markers: markersFor(outcome.report) };
-    },
-    [],
-  );
-  const analyzeFace = React.useCallback(
-    (frames: TimedFrame[], aspect: number): AnalyzeOutcome => {
-      const outcome = buildSwingReport(frames, aspect, "face");
-      if (!outcome.ok) return outcome;
-      setFaceReport(outcome.report);
-      setFaceCap({ frames, aspect });
-      return { ok: true, markers: markersFor(outcome.report) };
-    },
-    [],
-  );
+  const dtl = useSwingView("dtl");
+  const face = useSwingView("face");
 
   if (!dtl.slot && !face.slot) {
     return (
@@ -138,7 +211,8 @@ export function GolfVideoAnalysis() {
         </div>
 
         <VideoDropzone
-          onSelect={selectDtl}
+          captureHint={CAPTURE_HINT}
+          onSelect={dtl.select}
           prompt="Drag a down-the-line video here, or choose a file"
           chooseLabel="Choose video"
         />
@@ -180,12 +254,8 @@ export function GolfVideoAnalysis() {
           analyzeLabel="Analyze this swing"
           analyzeHelper="Plays the video once and reads your tempo, posture, and head movement, on this device."
           runningNoun="your swing"
-          analyze={analyzeDtl}
-          onReset={() => {
-            setDtlReport(null);
-            setDtlCap(null);
-          }}
-          onChooseDifferent={clearDtl}
+          {...dtl.workspace}
+          onChooseDifferent={dtl.clear}
         />
       ) : (
         <section className="flex flex-col gap-3">
@@ -200,8 +270,9 @@ export function GolfVideoAnalysis() {
             </p>
           </div>
           <VideoDropzone
+            captureHint={CAPTURE_HINT}
             compact
-            onSelect={selectDtl}
+            onSelect={dtl.select}
             prompt="Drag a down-the-line video here, or choose a file"
             chooseLabel="Choose down-the-line video"
           />
@@ -230,32 +301,21 @@ export function GolfVideoAnalysis() {
             analyzeLabel="Analyze this swing"
             analyzeHelper="Plays the video once and reads your turn, slide, and lead arm, on this device."
             runningNoun="your swing"
-            analyze={analyzeFace}
-            onReset={() => {
-              setFaceReport(null);
-              setFaceCap(null);
-            }}
-            onChooseDifferent={clearFace}
+            {...face.workspace}
+            onChooseDifferent={face.clear}
           />
         ) : (
           <VideoDropzone
+            captureHint={CAPTURE_HINT}
             compact
-            onSelect={selectFace}
+            onSelect={face.select}
             prompt="Drag a face-on video here, or choose a file"
             chooseLabel="Choose face-on video"
           />
         )}
       </section>
 
-      <GolfResultsSection
-        dtlReport={dtlReport}
-        faceReport={faceReport}
-        dtlFrames={dtlCap?.frames}
-        faceFrames={faceCap?.frames}
-        dtlUrl={dtl.slot?.url}
-        faceUrl={face.slot?.url}
-        aspect={dtlCap?.aspect ?? faceCap?.aspect}
-      />
+      <GolfResultsSection dtl={dtl.result} face={face.result} />
     </div>
   );
 }

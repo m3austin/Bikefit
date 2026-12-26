@@ -28,11 +28,14 @@ export function VideoDropzone({
   chooseLabel = "Choose video",
   prompt = "Drag a video here, or choose a file",
   compact = false,
+  captureHint = "Good light and a steady phone give the sharpest read. For fast movements, your phone's slow-motion mode captures far more detail for the analyzer to work with.",
 }: {
   onSelect: (file: File) => void;
   chooseLabel?: string;
   prompt?: string;
   compact?: boolean;
+  /** Filming advice; a sport whose timing slow motion would distort swaps it. */
+  captureHint?: string;
 }) {
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = React.useState(false);
@@ -90,9 +93,7 @@ export function VideoDropzone({
               analyzer reads every frame, so more frames (slow-motion) and
               cleaner frames (good light) beat everything downstream. */}
           <p className="max-w-sm text-xs text-ink-muted">
-            Good light and a steady phone give the sharpest read. For fast
-            movements, your phone&apos;s slow-motion mode captures far more
-            detail for the analyzer to work with.
+            {captureHint}
           </p>
           {/* Desktop-only (pointer-fine): phones already reach cloud photos
               through the system picker, so they don't need the workaround. */}

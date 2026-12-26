@@ -12,6 +12,7 @@ import {
 } from "@/components/fit/video-controls";
 import { drawPoseOverlay } from "@/components/fit/draw-pose";
 import { useThemeColor } from "@/components/fit/use-theme-color";
+import { seekTo } from "@/components/kernel/seek-to";
 import { LoadingCharacter } from "@/components/kernel/loading-character";
 import { analysisTimestamps } from "@/lib/kernel/frame-schedule";
 import {
@@ -46,9 +47,6 @@ const MAX_ANALYSIS_SAMPLES = 3_600;
 // capture, so fast events (impact, foot contact, chest touch) are sampled
 // densely. The schedule coarsens this to fit the budget on long clips.
 const ANALYSIS_STEP_MS = 1000 / 60;
-// If a browser withholds the "seeked" event (target already current), don't
-// hang the pass; move on after this long.
-const SEEK_TIMEOUT_MS = 600;
 
 type LandmarkerState = "loading" | "ready" | "error";
 
@@ -60,32 +58,31 @@ function formatClock(seconds: number): string {
   return `${mins}:${secs}`;
 }
 
-/** Seek the video and resolve once the frame is decoded ("seeked"), with a
- * timeout so a withheld event (target already current) can't hang the pass. */
-function seekTo(video: HTMLVideoElement, seconds: number): Promise<void> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      video.removeEventListener("seeked", done);
-      resolve();
-    };
-    const timer = setTimeout(done, SEEK_TIMEOUT_MS);
-    video.addEventListener("seeked", done);
-    try {
-      video.currentTime = seconds;
-    } catch {
-      done();
-    }
-  });
-}
-
 /** What a module's analyze closure reports back to the workspace shell. */
 export type AnalyzeOutcome =
   | { ok: true; markers?: TimelineMarker[] }
   | { ok: false; reason: string };
+
+/** What a module's own controls under the player can do with it. */
+export type PlayerControls = {
+  /** Playhead in ms, for display. */
+  currentTMs: number;
+  seek: (tMs: number) => void;
+  /** Pause and move the playhead by this much. */
+  step: (deltaMs: number) => void;
+  /** Pause and return the exact playhead in ms. */
+  hold: () => number;
+};
+
+/** Mounts a module's controls with the player handles as plain props. */
+function ModuleControls({
+  render,
+  ...player
+}: PlayerControls & {
+  render: (player: PlayerControls) => React.ReactNode;
+}) {
+  return render(player);
+}
 
 type AnalysisState =
   | { status: "idle" }
@@ -105,6 +102,8 @@ export function VideoWorkspace({
   showFacingSide = false,
   analyze,
   onReset,
+  markers: markersOverride,
+  renderControls,
 }: {
   videoUrl: string;
   fileName: string;
@@ -131,13 +130,23 @@ export function VideoWorkspace({
   analyze: (frames: TimedFrame[], aspectRatio: number) => AnalyzeOutcome;
   /** Called when a new pass starts, so the parent clears its stale report. */
   onReset?: () => void;
+  /** Replaces the markers analyze returned, for modules whose key moments can
+   * be corrected after the pass. */
+  markers?: readonly TimelineMarker[];
+  /** Module controls shown under the player once a pass has finished. */
+  renderControls?: (player: PlayerControls) => React.ReactNode;
 }) {
   const videoRef = React.useRef<HTMLVideoElement>(null);
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const landmarkerRef = React.useRef<PoseLandmarkerHandle | null>(null);
   // MediaPipe VIDEO mode requires strictly increasing timestamps and uses
-  // them for temporal smoothing, so feed it real (monotonic) wall-clock time.
+  // them for temporal smoothing. The live preview feeds it wall-clock time;
+  // the analysis pass feeds it VIDEO time, offset to stay increasing, so the
+  // smoothing (and every number after it) does not depend on how fast this
+  // device happens to seek.
   const lastDetectTsRef = React.useRef(0);
+  const passClockRef = React.useRef(0);
+  const liveSkewRef = React.useRef(0);
   const confidenceSamplesRef = React.useRef<ConfidenceSample[]>([]);
   const sideFramesRef = React.useRef<PoseFrame[]>([]);
   const lastUiUpdateRef = React.useRef(0);
@@ -197,14 +206,12 @@ export function VideoWorkspace({
   // setState synchronously on entry.
   React.useEffect(() => {
     let cancelled = false;
-    let owned: PoseLandmarkerHandle | null = null;
     createPoseLandmarker()
       .then((handle) => {
         if (cancelled) {
           handle.close();
           return;
         }
-        owned = handle;
         landmarkerRef.current = handle;
         setLandmarkerState("ready");
       })
@@ -213,8 +220,8 @@ export function VideoWorkspace({
       });
     return () => {
       cancelled = true;
+      landmarkerRef.current?.close();
       landmarkerRef.current = null;
-      owned?.close();
     };
   }, [retryToken]);
 
@@ -298,10 +305,18 @@ export function VideoWorkspace({
       if (!landmarker || !video) return;
       // Not decodable yet (metadata still loading): nothing to detect on.
       if (video.videoWidth === 0 || video.readyState < 2) return;
-      const ts = Math.max(
-        Math.round(performance.now()),
-        lastDetectTsRef.current + 1,
-      );
+      const last = lastDetectTsRef.current;
+      let clock: number;
+      if (analyzingRef.current) {
+        clock = passClockRef.current + mediaTimeMs;
+      } else {
+        // A pass can leave the tracker's clock ahead of the wall clock; carry
+        // on from there at real speed.
+        const now = performance.now();
+        if (last >= now + liveSkewRef.current) liveSkewRef.current = last - now;
+        clock = now + liveSkewRef.current;
+      }
+      const ts = Math.max(Math.round(clock), last + 1);
       lastDetectTsRef.current = ts;
       try {
         const result = landmarker.detect(video, ts);
@@ -370,6 +385,18 @@ export function VideoWorkspace({
     const video = videoRef.current;
     if (!video || landmarkerRef.current === null) return;
     const runId = analysisRunRef.current;
+    // Start from a tracker that has seen nothing. A used one carries its last
+    // motion into this pass, which made the same clip read differently each
+    // time. If a new one can't be made, the old one still works.
+    const fresh = await createPoseLandmarker().catch(() => null);
+    if (fresh) {
+      if (landmarkerRef.current === null || analysisRunRef.current !== runId) {
+        fresh.close(); // unmounted or cancelled while it loaded
+        return;
+      }
+      landmarkerRef.current.close();
+      landmarkerRef.current = fresh;
+    }
     const clipMs =
       (Number.isFinite(video.duration) ? video.duration : 0) * 1000;
     // Honor the trim window when set; otherwise analyze the whole clip.
@@ -426,8 +453,24 @@ export function VideoWorkspace({
 
   const handleSeek = React.useCallback((seconds: number) => {
     const video = videoRef.current;
-    if (video) video.currentTime = seconds;
+    if (!video) return;
+    const end = Number.isFinite(video.duration) ? video.duration : seconds;
+    const target = Math.min(Math.max(seconds, 0), end);
+    video.currentTime = target;
+    setCurrentTime(target);
   }, []);
+
+  const hold = React.useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return 0;
+    video.pause();
+    return video.currentTime * 1000;
+  }, []);
+
+  const step = React.useCallback(
+    (deltaMs: number) => handleSeek((hold() + deltaMs) / 1000),
+    [handleSeek, hold],
+  );
 
   const handleRateChange = React.useCallback((rate: number) => {
     setPlaybackRate(rate);
@@ -442,6 +485,8 @@ export function VideoWorkspace({
     confidenceSamplesRef.current = [];
     analyzingRef.current = true;
     analysisRunRef.current += 1;
+    // A clear gap after the last frame, so the preview does not bleed in.
+    passClockRef.current = lastDetectTsRef.current + 1000;
     setAnalysisProgress(0);
     setAnalysis({ status: "running" });
     onResetRef.current?.();
@@ -462,8 +507,10 @@ export function VideoWorkspace({
   }, []);
 
   const analyzing = analysis.status === "running";
+  const finished = analysis.status === "done" || analysis.status === "failed";
   const markers =
-    analysis.status === "done" ? analysis.markers : undefined;
+    markersOverride ??
+    (analysis.status === "done" ? analysis.markers : undefined);
 
   return (
     <div className="flex flex-col gap-6">
@@ -628,6 +675,30 @@ export function VideoWorkspace({
         />
       )}
 
+      {analysis.status === "failed" ? (
+        <div
+          role="note"
+          aria-label="Analysis did not complete"
+          className="flex gap-3 rounded-md border border-warn/40 bg-warn/10 p-4 text-ink"
+        >
+          <TriangleAlert
+            className="mt-0.5 shrink-0 text-warn"
+            aria-hidden="true"
+          />
+          <p className="text-sm text-ink-muted">{analysis.reason}</p>
+        </div>
+      ) : null}
+
+      {finished && renderControls ? (
+        <ModuleControls
+          render={renderControls}
+          currentTMs={currentTime * 1000}
+          seek={(tMs) => handleSeek(tMs / 1000)}
+          step={step}
+          hold={hold}
+        />
+      ) : null}
+
       {!analyzing ? (
         <div className="flex flex-col gap-4">
           {duration > 0 ? (
@@ -691,20 +762,6 @@ export function VideoWorkspace({
             </Button>
             <p className="text-sm text-ink-muted">{analyzeHelper}</p>
           </div>
-        </div>
-      ) : null}
-
-      {analysis.status === "failed" ? (
-        <div
-          role="note"
-          aria-label="Analysis did not complete"
-          className="flex gap-3 rounded-md border border-warn/40 bg-warn/10 p-4 text-ink"
-        >
-          <TriangleAlert
-            className="mt-0.5 shrink-0 text-warn"
-            aria-hidden="true"
-          />
-          <p className="text-sm text-ink-muted">{analysis.reason}</p>
         </div>
       ) : null}
     </div>

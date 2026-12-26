@@ -10,7 +10,7 @@
  * publisher. Add a reference here and cite it with <Cite id="..." />.
  */
 
-export type ReferenceKind = "peer-reviewed" | "book" | "convention";
+export type ReferenceKind = "peer-reviewed" | "book" | "convention" | "coaching" | "preprint";
 
 export type ReferenceId =
   | "hamley-thomas-1967"
@@ -18,7 +18,11 @@ export type ReferenceId =
   | "lemond-1987"
   | "kops-convention"
   | "heiderscheit-2011"
-  | "mcgill-lbd";
+  | "mcgill-lbd"
+  | "grober-cholewicki-2006"
+  | "tpi-loss-of-posture"
+  | "tpi-sway"
+  | "tpi-slide";
 
 export type Reference = {
   /** Short label for an inline cite, e.g. "Hamley & Thomas, 1967". */
@@ -79,6 +83,38 @@ export const REFERENCES: Record<ReferenceId, Reference> = {
     url: "https://us.humankinetics.com/products/low-back-disorders-4th-edition-with-hkpropel-access",
     note: "The biomechanics of lumbar loading and why spinal flexion under load is the risk our deadlift back-rounding reading treats most seriously.",
   },
+  "grober-cholewicki-2006": {
+    short: "Grober & Cholewicki, 2006",
+    citation:
+      "Grober RD, Cholewicki J. Towards a Biomechanical Understanding of Tempo in the Golf Swing. arXiv:physics/0611291; 2006.",
+    kind: "preprint",
+    url: "https://arxiv.org/abs/physics/0611291",
+    note: "Studies golf tempo as the ratio of backswing time to downswing time, which is how we measure it. Our target range is still our own estimate, not a number from this paper.",
+  },
+  "tpi-loss-of-posture": {
+    short: "TPI: Loss of Posture",
+    citation:
+      "Titleist Performance Institute. Swing Characteristics: Loss of Posture. mytpi.com.",
+    kind: "coaching",
+    url: "https://www.mytpi.com/improve-my-game/swing-characteristics/loss-of-posture",
+    note: "Describes a significant change from your setup angles during the swing as a characteristic worth working on. It gives us the idea to look for, not our degree limits.",
+  },
+  "tpi-sway": {
+    short: "TPI: Sway",
+    citation:
+      "Titleist Performance Institute. Swing Characteristics: Sway. mytpi.com.",
+    kind: "coaching",
+    url: "https://www.mytpi.com/improve-my-game/swing-characteristics/sway",
+    note: "Defines excessive lower-body movement away from the target in the backswing. The percentages we show are our own way of measuring it on video.",
+  },
+  "tpi-slide": {
+    short: "TPI: Slide",
+    citation:
+      "Titleist Performance Institute. Swing Characteristics: Slide. mytpi.com.",
+    kind: "coaching",
+    url: "https://www.mytpi.com/improve-my-game/swing-characteristics/slide",
+    note: "Defines excessive lower-body movement toward the target in the downswing. The percentages we show are our own way of measuring it on video.",
+  },
 };
 
 export function reference(id: ReferenceId): Reference {
@@ -90,4 +126,6 @@ export const REFERENCE_KIND_LABEL: Record<ReferenceKind, string> = {
   "peer-reviewed": "Peer-reviewed research",
   book: "Book",
   convention: "Fitting convention",
+  coaching: "Coaching organization",
+  preprint: "Research preprint",
 };

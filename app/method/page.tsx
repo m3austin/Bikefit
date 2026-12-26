@@ -244,6 +244,13 @@ export default function RabbitHolePage() {
             in-person coach sees plenty this cannot. We will cite real values
             here as a golf professional confirms them.
           </p>
+          <p>
+            The ideas behind some of them do have sources. Measuring tempo as
+            backswing time over downswing time follows{" "}
+            <Cite id="grober-cholewicki-2006" />, and what to look for in
+            posture and hip movement follows <Cite id="tpi-loss-of-posture" />,{" "}
+            <Cite id="tpi-sway" /> and <Cite id="tpi-slide" />.
+          </p>
         </Entry>
       </Sport>
 

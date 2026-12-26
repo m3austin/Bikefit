@@ -14,7 +14,13 @@ import {
  * tool is not accurate: here is exactly what every method stands on.
  */
 
-const KIND_ORDER: ReferenceKind[] = ["peer-reviewed", "book", "convention"];
+const KIND_ORDER: ReferenceKind[] = [
+  "peer-reviewed",
+  "preprint",
+  "book",
+  "coaching",
+  "convention",
+];
 
 export function ReferenceList() {
   const byKind = KIND_ORDER.map((kind) => ({
