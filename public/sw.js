@@ -1,10 +1,11 @@
 /*
  * SportFits service worker (Flow 8, PRD §8): after the first load the app works
- * fully offline. Strategy is stale-while-revalidate over same-origin GETs, so
- * pages, chunks, and assets are served from cache and refreshed in the
- * background. Navigations that miss fall back to a cached shell, and any
- * /fit/* navigation falls back to a cached results shell (the id is read from
- * the URL client-side).
+ * fully offline. Everything same-origin comes from the network first, so an
+ * online visitor always gets the current version, and from the cache when the
+ * network fails or is slow. Build files with a hashed name never change, so
+ * those come from the cache. Navigations that miss fall back to a cached
+ * shell, and any /fit/* navigation falls back to a cached results shell (the id
+ * is read from the URL client-side).
  */
 const CACHE = "sportfits-v1";
 // FIT_SHELL is a real render of the dynamic /fit/[id] route. Offline, it is
@@ -12,6 +13,9 @@ const CACHE = "sportfits-v1";
 // loads the fit from storage (Flow 8).
 const FIT_SHELL = "/cycling/fit/offline-shell";
 const PRECACHE = ["/", "/cycling", "/cycling/fit/new", "/cycling/drills", "/fits", "/settings", "/method", FIT_SHELL];
+
+/** How long to wait on a slow network before using the saved copy. */
+const SLOW_MS = 3000;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -61,10 +65,14 @@ self.addEventListener("fetch", (event) => {
         })
         .catch(() => null);
 
-      // Stale-while-revalidate: serve cache immediately, refresh in background.
       if (cached) {
-        void network;
-        return cached;
+        event.waitUntil(network); // a late answer still refreshes the cache
+        if (url.pathname.startsWith("/_next/static/")) return cached;
+        const current = await Promise.race([
+          network,
+          new Promise((resolve) => setTimeout(resolve, SLOW_MS)),
+        ]);
+        return current && current.status < 500 ? current : cached;
       }
 
       const fresh = await network;

@@ -16,9 +16,9 @@ export function ConfidenceBanner() {
       <div className="space-y-1 text-sm">
         <p className="font-medium">Tracking is having trouble seeing you</p>
         <p className="text-ink-muted">
-          Try brighter, even lighting, a camera placed directly to the side and
-          level with the bike, and clothing that isn&apos;t loose around the
-          hip and knee.
+          Keep your whole body in the picture, and trim away any part of the
+          video without you in it. Brighter, even light and close-fitting
+          clothes help too.
         </p>
       </div>
     </div>

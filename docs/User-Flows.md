@@ -183,7 +183,9 @@ Never blocks: every feature works signed-out. Sync failures degrade to local-onl
 
 ```mermaid
 flowchart TD
-    A["App loaded once before"] --> B["Service worker serves shell + assets"]
+    A["App loaded once before"] --> N{"Network answers within 3 s?"}
+    N -->|Yes| O["Current version shown, saved copy refreshed"]
+    N -->|"No, or offline"| B["Service worker serves the saved shell + assets"]
     B --> C["Wizard, engine, saved fits, settings: all fully functional offline"]
     C --> D["Chip: Offline, everything still works"]
     E["Unexpected render error"] --> F["Route error boundary: friendly message + reload + data is safe reassurance"]
@@ -351,6 +353,9 @@ flowchart TD
 
 - On an untrimmed clip, the fastest hand movements are tried in turn until one
   has a whole swing around it. If none does, the message suggests trimming.
+- Until there is a result, the trim control sits right under the video, above the
+  play controls, and any failure message sits above it. After a result, the marks
+  come first and trimming follows them. Every sport shares this layout.
 - Key moment pictures are zoomed to the golfer, with one crop for the whole set.
 - Scores always stay visible. A failed check withholds the tip, never the numbers.
 - Moving a mark, analyzing the same clip again or adding the other view updates
