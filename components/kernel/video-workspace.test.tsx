@@ -78,6 +78,22 @@ describe("VideoWorkspace", () => {
     },
   );
 
+  it("keeps the trim slider still when the clip is first trimmed", async () => {
+    const view = show({});
+    await settle();
+    const reset = view.getByLabelText("Reset to full clip");
+    expect(reset).toHaveClass("invisible");
+
+    const end = view.getAllByRole("slider")[1]!;
+    act(() => end.focus());
+    fireEvent.keyDown(end, { key: "PageDown" });
+    expect(view.getByLabelText("Reset to full clip")).toBe(reset);
+    expect(reset).not.toHaveClass("invisible");
+
+    fireEvent.click(reset);
+    expect(reset).toHaveClass("invisible");
+  });
+
   it("reports nothing after it is taken off the page", async () => {
     let release = () => {};
     vi.mocked(seekTo).mockImplementation(
