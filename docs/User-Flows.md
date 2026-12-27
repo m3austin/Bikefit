@@ -318,7 +318,9 @@ flowchart TD
     A[Choose a clip under the view it was filmed from] --> B{Pose tracker loads?}
     B -- No --> B1[Inline error with Try again]
     B1 --> B
-    B -- Yes --> C[Analysis starts by itself, Cancel any time]
+    B -- Yes --> B2[Trim to the swing, optional]
+    B2 -->|Analyze this swing| C[Analysis runs, Cancel goes back to trim]
+    C -->|Cancel| B2
     C --> C1{Longer than 8 s?}
     C1 -- Yes --> C2[Quick pass finds the swing, only that part is read in full]
     C2 -->|Not found, or no swing in it| C3[Read the whole clip]
@@ -336,7 +338,7 @@ flowchart TD
     H1 --> H
     H --> Q{Looks filmed from the other side?}
     Q -- Yes --> Q1[Ask. No tip and nothing saved until answered]
-    Q1 -->|Read it as the other view| B
+    Q1 -->|Read it as the other view, no second press| C
     Q1 -->|It is this view| H
     H --> I[Second look at the three frames, tip held back]
     I --> J{Second look finishes?}
@@ -354,6 +356,8 @@ flowchart TD
 - On an untrimmed clip, the fastest hand movements are tried in turn until one
   has a whole swing around it. If none does, the message suggests trimming.
 - The trim control always sits directly under the video, above the play controls.
+  Nothing is read until Analyze is pressed. The view picked first stays on top,
+  so its trim control is in sight.
   A failure message goes above the video. Every sport shares this layout.
 - Key moment pictures are zoomed to the golfer, with one crop for the whole set.
 - Scores always stay visible. A failed check withholds the tip, never the numbers.
@@ -374,7 +378,8 @@ flowchart TD
 ```mermaid
 flowchart TD
     A[Compare with another swing] --> B[Choose a second clip of the same view]
-    B --> C[Read the same way, with its own marks]
+    B --> B1[Trim to the swing, optional]
+    B1 -->|Analyze this swing| C[Read the same way, with its own marks]
     C --> D{Swing found?}
     D -- No --> D1[Say why, offer the mark editor or another clip]
     D1 --> C

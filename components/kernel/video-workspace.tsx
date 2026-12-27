@@ -646,12 +646,12 @@ export function VideoWorkspace({
           className={cn(
             "block h-auto w-auto max-w-full",
             // Leaves room for the progress bar on a phone, and for the trim
-            // control before there is a result to look at.
+            // control and the analyze button before there is a result.
             analyzing
               ? "max-h-[30dvh]"
               : analysis.status === "done"
                 ? "max-h-[70dvh]"
-                : "max-h-[45dvh]",
+                : "max-h-[35dvh] sm:max-h-[45dvh]",
           )}
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
@@ -679,24 +679,31 @@ export function VideoWorkspace({
         <div className="flex flex-col gap-4">
           {duration > 0 ? (
             <div className="flex flex-col gap-2 rounded-md border border-line bg-surface p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
                 <p className="text-sm font-medium text-ink">
                   Trim to the movement{" "}
                   <span className="font-normal text-ink-muted">(optional)</span>
                 </p>
-                {trimStartMs > 0 || trimEndMs < duration * 1000 - 1 ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setTrimStartMs(0);
-                      setTrimEndMs(duration * 1000);
-                    }}
-                  >
-                    Reset to full clip
-                  </Button>
-                ) : null}
+                {/* Always takes its space: appearing mid-drag, it pushed the
+                    slider down and sat where the start handle had been. */}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Reset to full clip"
+                  className={cn(
+                    "-mt-4 -mb-2 h-11",
+                    trimStartMs > 0 || trimEndMs < duration * 1000 - 1
+                      ? null
+                      : "invisible",
+                  )}
+                  onClick={() => {
+                    setTrimStartMs(0);
+                    setTrimEndMs(duration * 1000);
+                  }}
+                >
+                  Reset
+                </Button>
               </div>
               <Slider
                 aria-label="Trim the analyzed range"
@@ -721,10 +728,9 @@ export function VideoWorkspace({
                 }}
               />
               <p className="measurement text-xs text-ink-muted">
-                Analyzing {formatClock(trimStartMs / 1000)} to{" "}
-                {formatClock(trimEndMs / 1000)} (
-                {formatClock(Math.max(0, (trimEndMs - trimStartMs) / 1000))} of
-                movement). Bracket just the movement for the cleanest read.
+                Selected {formatClock(trimStartMs / 1000)} to{" "}
+                {formatClock(trimEndMs / 1000)}. Keep just the movement for the
+                cleanest read.
               </p>
             </div>
           ) : null}

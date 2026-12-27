@@ -95,6 +95,7 @@ export function useSwingView(view: SwingView, marksId = "marks") {
   // The golfer's own say on the clip's speed and on which view it is.
   const [ownSlow, setOwnSlow] = React.useState<number | null>(null);
   const [viewConfirmed, setViewConfirmed] = React.useState(false);
+  const [readNow, setReadNow] = React.useState(false);
 
   const reset = React.useCallback(() => {
     setCap(null);
@@ -102,9 +103,12 @@ export function useSwingView(view: SwingView, marksId = "marks") {
     setOwnSlow(null);
     setViewConfirmed(false);
   }, []);
+  /** A picked clip waits, so it can be trimmed first. `now` reads it at once,
+   * for a clip the golfer asked to have read as this view. */
   const select = React.useCallback(
-    (file: File) => {
+    (file: File, now = false) => {
       reset();
+      setReadNow(now);
       selectSlot(file);
     },
     [reset, selectSlot],
@@ -188,7 +192,7 @@ export function useSwingView(view: SwingView, marksId = "marks") {
   const workspace = {
     analyze,
     locate: locateSwing,
-    autoStart: true,
+    autoStart: readNow,
     onReset: reset,
     markers: report ? markersFor(report) : undefined,
     renderControls: cap

@@ -54,6 +54,8 @@ export function GolfVideoAnalysis() {
   const face = useSwingView("face", "marks-face");
   const views = { dtl, face };
   const reducedMotion = usePrefersReducedMotion();
+  // The view picked first stays on top, so its trim control is in sight.
+  const [first, setFirst] = React.useState<"dtl" | "face">("dtl");
 
   // A finished pass takes the golfer to the numbers. Moving a mark later does
   // not: the capture stays the same, so the page stays where it is.
@@ -86,13 +88,17 @@ export function GolfVideoAnalysis() {
   /** The clip was filmed from the other side: move it, or trade places. */
   const moveToOther = (from: "dtl" | "face") => {
     const here = views[from];
-    const there = views[from === "dtl" ? "face" : "dtl"];
+    const to = from === "dtl" ? "face" : "dtl";
+    const there = views[to];
     const file = here.slot?.file;
     const other = there.slot?.file;
     if (!file) return;
-    if (other) here.select(other);
-    else here.clear();
-    there.select(file);
+    if (other) here.select(other, true);
+    else {
+      here.clear();
+      setFirst(to);
+    }
+    there.select(file, true);
   };
 
   if (!dtl.slot && !face.slot) {
@@ -107,9 +113,9 @@ export function GolfVideoAnalysis() {
           </h1>
           <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
             Set your phone down, hit one shot, then pick the video under the
-            view you filmed. The analysis starts by itself, on this device, and
-            the video is never uploaded anywhere. Either view works; both
-            together see the most.
+            view you filmed. Trim it to the swing if you like, then press
+            Analyze. It all happens on this device, and the video is never
+            uploaded anywhere. Either view works; both together see the most.
           </p>
         </div>
 
@@ -127,7 +133,10 @@ export function GolfVideoAnalysis() {
                 <CameraSetupDiagram view={v.diagram} className="flex-1 p-3" />
                 <VideoDropzone
                   minimal
-                  onSelect={views[v.id].select}
+                  onSelect={(file) => {
+                    setFirst(v.id);
+                    views[v.id].select(file);
+                  }}
                   chooseLabel="Choose video"
                 />
               </section>
@@ -172,7 +181,7 @@ export function GolfVideoAnalysis() {
         onOtherView={moveToOther}
       />
 
-      {VIEWS.map((v) => {
+      {(first === "dtl" ? VIEWS : [...VIEWS].reverse()).map((v) => {
         const { slot, clear, select, workspace } = views[v.id];
         return (
           <section
