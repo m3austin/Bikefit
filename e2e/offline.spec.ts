@@ -51,6 +51,31 @@ test("airplane-mode wizard to results works after first load", async ({
   await expect(page.getByRole("heading", { name: "Saddle height" })).toBeVisible();
 });
 
+test("online visitors get the current page, not the copy saved last time", async ({
+  page,
+}) => {
+  await page.goto("/golf/video");
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    const cache = await caches.open("sportfits-v1");
+    await cache.put(
+      "/golf/video",
+      new Response("<h1>Old copy</h1>", {
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+  });
+  await expect
+    .poll(() => page.evaluate(() => !!navigator.serviceWorker.controller))
+    .toBe(true);
+
+  await page.goto("/golf/video");
+  await expect(
+    page.getByRole("heading", { name: /Film one swing/ }),
+  ).toBeVisible();
+  await expect(page.getByText("Old copy")).toHaveCount(0);
+});
+
 test("IndexedDB unavailable: banner shows and the fit still works in-memory", async ({
   page,
 }) => {

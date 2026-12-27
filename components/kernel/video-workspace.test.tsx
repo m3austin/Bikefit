@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render } from "@testing-library/react";
 
 import { seekTo } from "@/components/kernel/seek-to";
-import { VideoWorkspace } from "@/components/kernel/video-workspace";
+import {
+  VideoWorkspace,
+  type AnalyzeOutcome,
+} from "@/components/kernel/video-workspace";
 
 vi.mock("@/lib/pose-landmarker", () => ({
   createPoseLandmarker: () =>
@@ -61,6 +64,24 @@ describe("VideoWorkspace", () => {
     show({ autoStart: true });
     await settle();
     expect(analyze).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers trimming before the marks when a pass fails, after them when it works", async () => {
+    const trimFirst = async (outcome: AnalyzeOutcome) => {
+      const view = show({
+        autoStart: true,
+        analyze: () => outcome,
+        renderControls: () => <p>marks</p>,
+      });
+      await settle();
+      const text = view.container.textContent ?? "";
+      expect(text).toContain("marks");
+      expect(text).toContain("Trim to the movement");
+      view.unmount();
+      return text.indexOf("Trim to the movement") < text.indexOf("marks");
+    };
+    expect(await trimFirst({ ok: false, reason: "No swing found." })).toBe(true);
+    expect(await trimFirst({ ok: true })).toBe(false);
   });
 
   it("reports nothing after it is taken off the page", async () => {

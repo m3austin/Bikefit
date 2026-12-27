@@ -63,7 +63,7 @@ export function SwingMarkEditor({
     const tMs = player.hold();
     if (tMs < readFromMs - STEP_MS || tMs > readToMs + STEP_MS) {
       setProblem(
-        `We only read ${(readFromMs / 1000).toFixed(1)} s to ${(readToMs / 1000).toFixed(1)} s of this clip closely. If your swing is somewhere else, trim to it below and analyze again.`,
+        `We only read ${(readFromMs / 1000).toFixed(1)} s to ${(readToMs / 1000).toFixed(1)} s of this clip closely. If your swing is somewhere else, trim to it and analyze again.`,
       );
       return;
     }
