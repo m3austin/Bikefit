@@ -418,6 +418,44 @@ export function tracePath(
   });
 }
 
+/** Average misfit per frame of a traced path, for choosing between paths: how
+ * weakly it moves, how far its color is from the one looked for, and how
+ * sharply it turns. Infinity when no point of it was seen moving. */
+export function pathMisfit(
+  frames: readonly PathFrame[],
+  path: readonly PathPoint[],
+  looksLike: Rgb,
+  bodyScale: number,
+): number {
+  const k = OBJECT_PATH;
+  let total = 0;
+  let seen = 0;
+  path.forEach((p, i) => {
+    const { candidates } = frames[p.index]!;
+    const at = candidates.find((c) => c.x === p.x && c.y === p.y);
+    if (at) {
+      const strongest = Math.max(...candidates.map((c) => c.motion));
+      const color = Math.hypot(...at.color.map((v, n) => v - looksLike[n]!));
+      total +=
+        k.motionWeight * -Math.log(at.motion / strongest) +
+        k.beyondWeight * at.beyond +
+        k.colorWeight * Math.min(color / k.colorScale, k.colorCap);
+      seen++;
+    }
+    const a = path[i - 2];
+    const b = path[i - 1];
+    if (!a || !b) return;
+    const u = k.velocityMs / Math.max(1, b.tMs - a.tMs);
+    const v = k.velocityMs / Math.max(1, p.tMs - b.tMs);
+    const turn = Math.hypot(
+      (p.x - b.x) * v - (b.x - a.x) * u,
+      (p.y - b.y) * v - (b.y - a.y) * u,
+    );
+    total += k.accelWeight * Math.min(k.accelCap, turn / bodyScale);
+  });
+  return seen > 0 ? total / seen : Infinity;
+}
+
 export function sameImage(a: RgbaImage, b: RgbaImage): boolean {
   if (a.width !== b.width || a.height !== b.height || a.data.length !== b.data.length) return false;
   for (let i = 0; i < a.data.length; i++) if (a.data[i] !== b.data[i]) return false;

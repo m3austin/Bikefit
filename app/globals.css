@@ -24,6 +24,8 @@
   /* Light theme does not redefine warn/danger; reuse the shared values. */
   --warn: #e8b34b;
   --danger: #e5645f;
+  /* A third line color beside accent and warn, for use on dark surfaces. */
+  --trail: #c79bff;
 
   /* Radius scale (UX-UI-Design §2.4). */
   --radius-sm: 8px;
@@ -77,6 +79,7 @@
   --color-accent-ink: var(--accent-ink);
   --color-warn: var(--warn);
   --color-danger: var(--danger);
+  --color-trail: var(--trail);
 
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, "SFMono-Regular", monospace;

@@ -1,20 +1,24 @@
 import { describe, expect, it } from "vitest";
 
 import type { Point2 } from "@/lib/kernel/geometry";
-import type { PathPoint } from "@/lib/kernel/object-path";
+import type { PathFrame, PathPoint } from "@/lib/kernel/object-path";
 import { LANDMARK, type PoseFrame } from "@/lib/pose-model";
 import {
   CLUB_PATH,
   closestReturn,
+  clubStarts,
   clubWindow,
   compareWayDown,
   fineTimes,
   finishFrame,
   followTimes,
+  foundTaps,
   frameAt,
   guesses,
   leastSure,
   marksMissing,
+  offFeet,
+  pickTry,
   pictureRegion,
   pivotOf,
   probeTimes,
@@ -24,6 +28,8 @@ import {
   strikeFrame,
   torsoLength,
   traceClub,
+  tryStart,
+  type ClubTry,
 } from "@/lib/sports/golf/club-path";
 
 function pose(joints: Record<number, [number, number]>): PoseFrame {
@@ -309,6 +315,141 @@ describe("reading the path", () => {
       point(50, "sure", 2),
     ];
     expect(closestReturn(early, 10, 30, 90, 100)?.tMs).toBe(50);
+  });
+});
+
+describe("finding the club head without a tap", () => {
+  const BODY = 100;
+  const HANDS = { x: 300, y: 300 };
+  const TAKEAWAY = 5;
+  const IMPACT = 35;
+  type Spot = readonly [x: number, y: number, motion: number];
+
+  /** Up and round to the top at frame 25, back down faster, and on through. */
+  const clubAt = (i: number): Point2 => {
+    const turn =
+      i <= TAKEAWAY
+        ? 0
+        : i <= 25
+          ? (Math.PI * (1 - Math.cos((Math.PI * (i - TAKEAWAY)) / 20))) / 2
+          : Math.PI * (1 - ((i - 25) / (IMPACT - 25)) ** 2);
+    return {
+      x: HANDS.x - 200 * Math.sin(turn),
+      y: HANDS.y + 200 * Math.cos(turn),
+    };
+  };
+
+  const swing = (others: (i: number) => Spot[], slow = 1, count = 45) =>
+    Array.from({ length: count }, (_, i): PathFrame & { fromMs: number } => {
+      const { x, y } = clubAt(i);
+      const spots: Spot[] = [[x, y, i < TAKEAWAY ? 5 : 40], ...others(i)];
+      const tMs = (i * 1000 * slow) / 60;
+      return {
+        tMs,
+        fromMs: tMs,
+        pivot: HANDS,
+        candidates: spots.map(([sx, sy, motion], n) => ({
+          x: sx,
+          y: sy,
+          motion,
+          color: n === 0 ? [20, 20, 20] : [200, 200, 200],
+          beyond: 0,
+        })),
+      };
+    });
+  /** A shoe that lifts and settles, which also "comes back" at impact. */
+  const shoe = (i: number): Spot[] => [[380, 480 - (i % 3), 30]];
+
+  const search = (frames: ReturnType<typeof swing>, slow = 1) => {
+    const at = (i: number) => frames[i]!.tMs;
+    const tries = clubStarts(frames, at(TAKEAWAY), BODY, slow)
+      .map((s) => tryStart(frames, s, at(IMPACT), BODY, slow))
+      .filter((t): t is ClubTry => t !== null);
+    const best = pickTry(tries, BODY);
+    return best && foundTaps(frames, best, at(TAKEAWAY), BODY, slow);
+  };
+
+  it.each([1, 8])("follows the club, not the shoe, at slow %i", (slow) => {
+    const frames = swing(shoe, slow);
+    const taps = search(frames, slow)!;
+    expect(taps[0]!.index).toBeLessThanOrEqual(TAKEAWAY);
+    const path = traceClub(frames, taps, BODY, slow);
+    for (let i = taps[0]!.index; i <= taps[1]!.index; i++) {
+      const club = clubAt(i);
+      expect(Math.hypot(path[i]!.x - club.x, path[i]!.y - club.y)).toBeLessThan(20);
+    }
+    expect(Math.abs(taps[1]!.index - IMPACT)).toBeLessThanOrEqual(1);
+  });
+
+  it("asks instead when only the shoe comes back", () => {
+    const frames = swing(shoe).map((f) => ({
+      ...f,
+      candidates: f.candidates.slice(1),
+    }));
+    expect(search(frames)).toBeNull();
+  });
+
+  it("turns down a path that jumps from one thing to another", () => {
+    const at = (i: number): Spot =>
+      i > 10 && i < 30 ? [330, 60, 40] : [330, 480, 40];
+    const frames = swing((i) => [at(i)]).map((f) => ({
+      ...f,
+      candidates: f.candidates.slice(1),
+    }));
+    const starts = clubStarts(frames, frames[TAKEAWAY]!.tMs, BODY, 1);
+    expect(starts.length).toBeGreaterThan(0);
+    for (const s of starts) {
+      expect(tryStart(frames, s, frames[IMPACT]!.tMs, BODY, 1)).toBeNull();
+    }
+  });
+
+  it("leaves out what moves on a foot", () => {
+    const at = (x: number) => ({
+      x,
+      y: 480,
+      motion: 10,
+      color: [0, 0, 0] as const,
+      beyond: 0,
+    });
+    const body: (Point2 | null)[] = Array.from({ length: 33 }, () => null);
+    expect(offFeet([at(380)], body, BODY)).toHaveLength(1);
+    body[LANDMARK.LEFT_FOOT_INDEX] = { x: 370, y: 475 };
+    expect(offFeet([at(380), at(420)], body, BODY)).toEqual([at(420)]);
+  });
+
+  it("asks when something else fits nearly as well", () => {
+    const line = (x: number) =>
+      Array.from({ length: 3 }, (_, i) => ({ ...point(i * 10, "sure", x) }));
+    const attempt = (x: number, misfit: number): ClubTry => ({
+      taps: [0, 2].map((index) => ({ index, x, y: 0, color: [0, 0, 0] })) as unknown as ClubTry["taps"],
+      path: line(x),
+      misfit,
+    });
+    const best = attempt(0, 1);
+    expect(pickTry([], BODY)).toBeNull();
+    expect(pickTry([attempt(200, 1.1), best], BODY)).toBeNull();
+    expect(pickTry([attempt(200, 2), best], BODY)).toBe(best);
+    // The same thing found twice is no rival.
+    expect(pickTry([attempt(10, 1.1), best], BODY)).toBe(best);
+  });
+
+  it("goes on to the finish only while the club is surely followed", () => {
+    const frames = Array.from({ length: 80 }, (_, i) => ({
+      tMs: i * 10,
+      fromMs: i * 10,
+    }));
+    const attempt = (kind: PathPoint["kind"], step: number): ClubTry => ({
+      taps: [
+        { index: 2, x: 0, y: 0, color: [0, 0, 0] },
+        { index: 20, x: 0, y: 0, color: [0, 0, 0] },
+      ],
+      path: frames.map((f, i) => point(f.tMs, kind, Math.max(0, i - 20) * step)),
+      misfit: 1,
+    });
+    const last = (t: ClubTry) => foundTaps(frames, t, 20, BODY, 1).map((p) => p.index);
+    expect(last(attempt("sure", 10))).toEqual([2, 20, 60]);
+    expect(last(attempt("estimate", 10))).toEqual([2, 20]);
+    expect(last(attempt("sure", 300))).toEqual([2, 20]);
   });
 });
 

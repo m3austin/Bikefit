@@ -123,3 +123,29 @@ sharing the picture.
   19 of the 20 visible frames in the 0.7 s after impact, one of them the tap
   itself, were within 0.2 torso lengths. The miss is where the club passes behind the body, and it
   is drawn as a guess.
+
+## Changed 2026-12-26: no button, no taps
+
+This replaces "presses **Trace my club**" and "Why taps, and not fully automatic"
+above. Taps are now the way to correct a trace, and the fallback.
+
+- The trace starts when the results show, one view at a time.
+- Without a tap, the search needs a start. The club head is the first thing to
+  move, so anything low, a club length from the hands and moving at the takeaway
+  is tried (at most 12 spots). Each is traced to where something passes that spot
+  again at impact.
+- A try is dropped when nothing comes back, when it never rises like a swing, or
+  when it moves faster than a club head can, which is how a jump from a shadow to
+  the hands shows. The best fit wins, unless one following something else fits
+  nearly as well. Then the panel says so and asks for the three taps.
+- Things moving on a foot are left out everywhere: at impact the trace used to
+  take a detour through a shoe.
+- The path goes on to the finish when the club is surely followed that far.
+- The drawing shows the club from the hands to the club head. Its trail is amber
+  on the way back, teal on the way down and violet after impact, never the gray of
+  the body. Both pictures are dark in both themes so the colors match.
+- Checked on one real clip and six made ones, with the marks also moved by up to
+  0.15 s. It never drew a line behind the wrong thing. On the real clip every
+  position on the way back and down but one was within 0.2 torso lengths. On the
+  dim indoor clip it usually asks for taps, and it does so when a silver club's
+  shadow is as plain as the club. More real clips are needed, face on above all.

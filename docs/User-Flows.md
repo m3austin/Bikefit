@@ -408,20 +408,23 @@ flowchart TD
 - Launch monitor numbers are the golfer's own, never measured or scored here.
 - Backups carry the history. Restoring one without it keeps what is there.
 
-### Trace my club (optional, one panel per view)
+### Your club's path (runs by itself, one panel per view)
 
 ```mermaid
 flowchart TD
-    A[See your club's path] -->|Trace my club| B[Read the swing frames, progress bar]
-    B -->|Cancel| A
+    A[Results ready] -->|By itself| B[Read the swing frames, progress bar]
+    B -->|Cancel| A1[Say it was stopped, Find my club]
+    A1 --> B
     B --> C{Frames read?}
     C -- No --> C1[Say so, Try again]
     C1 --> B
-    C -- Yes --> D[Tap the club head: takeaway, top, impact]
+    C -- Yes --> S{Club head told apart?}
+    S -- Yes --> E
+    S -- No --> D[Say so, tap the club head: takeaway, top, impact]
     D -->|Head hidden| D1[Step a frame either way]
     D1 --> D
     D --> E[Path over the frame and as a drawing]
-    E --> L{Clip goes on past impact?}
+    E --> L{Tapped by hand, and clip goes on past impact?}
     L -- Yes --> L1[Offer the finish frame, optional fourth tap]
     L1 -->|Tapped| L2[Follow-through added]
     L2 --> E
@@ -443,12 +446,19 @@ flowchart TD
     H2 --> E
 ```
 
-- Frames are captured only on request, stay on the device, and are not saved.
-  Removing or changing the clip drops them, and so does Analyze again.
+- Tracing is part of the analysis: it starts when the results show, one view at
+  a time. Frames stay on the device and are not saved. Removing or changing the
+  clip drops them, and so does Analyze again.
+- The app looks for something low, a club length from the hands and moving at the
+  takeaway, that swings up and comes back to the same spot at impact. It draws the
+  path only when one thing fits clearly best, and otherwise asks for taps.
+- A found path can be corrected by tapping any frame. Start over switches to taps,
+  and Undo brings the found path back.
+- The drawing shows the club from the hands to the club head, over a faint body.
 - The captured stretch is fixed when tracing starts, so moving a mark keeps the taps.
 - Solid line: fairly sure. Dashed: a guess. The downswing is thicker than the
   backswing and a different color, and the follow-through has its own. The path
-  runs from the first tap to the last, so without a finish tap it ends at impact.
+  runs from the first point to the last, so without a finish point it ends at impact.
 - For impact, the app offers the frame where something moves through the first
   tapped spot, since the mark can be a frame or two off.
 - Playing shows the frames already read, so nothing is loaded again. A press on

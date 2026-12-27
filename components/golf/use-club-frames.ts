@@ -10,24 +10,32 @@ import {
   findCandidates,
   sameImage,
   type PathFrame,
+  type PathTap,
 } from "@/lib/kernel/object-path";
 import type { TimedFrame } from "@/lib/kernel/tracking";
 import {
   CLUB_PATH,
+  clubStarts,
   clubWindow,
   fineTimes,
   followTimes,
+  foundTaps,
+  offFeet,
+  pickTry,
   pictureRegion,
   pivotOf,
   probeTimes,
   regionPose,
   sampleTimes,
   torsoLength,
+  tryStart,
+  type ClubTry,
 } from "@/lib/sports/golf/club-path";
 
 /*
- * Captures the frames of one swing off a private hidden video, on demand, and
- * looks for moving things in each. Everything stays on the device.
+ * Captures the frames of one swing off a private hidden video as soon as there
+ * are results, and looks for the club head in them. Everything stays on the
+ * device.
  */
 
 const SEEK_TIMEOUT_MS = 3_000;
@@ -48,6 +56,9 @@ export type ClubCapture = {
   /** Torso length in picture pixels. */
   bodyScale: number;
   frames: ClubFrame[];
+  /** Points the path can be drawn from without a tap, or null when the club
+   * head could not be told apart. */
+  found: PathTap[] | null;
 };
 
 export type ClubFramesState =
@@ -178,46 +189,70 @@ async function captureSwing(
         image,
         pose,
         pivot,
-        candidates: findCandidates(
-          kept[i - 1]!.image,
-          image,
-          kept[i + 1]!.image,
-          pivot,
+        candidates: offFeet(
+          findCandidates(
+            kept[i - 1]!.image,
+            image,
+            kept[i + 1]!.image,
+            pivot,
+            bodyScale,
+          ),
+          pose,
           bodyScale,
         ),
       });
       onProgress(READ_SHARE + ((1 - READ_SHARE) * i) / (kept.length - 2));
     }
-    return { width, height, bodyScale, frames };
+
+    const tries: ClubTry[] = [];
+    for (const from of clubStarts(frames, marks.takeaway, bodyScale, slow)) {
+      await new Promise((resolve) => setTimeout(resolve));
+      if (signal.aborted) return null;
+      const tried = tryStart(frames, from, marks.impact, bodyScale, slow);
+      if (tried) tries.push(tried);
+    }
+    const best = pickTry(tries, bodyScale);
+    const found =
+      best && foundTaps(frames, best, marks.takeaway, bodyScale, slow);
+    return { width, height, bodyScale, frames, found };
   } finally {
     video.removeAttribute("src");
     video.load();
   }
 }
 
+/** One capture at a time: with two views, two videos decoding at once is a lot
+ * to ask of a phone. */
+let queue: Promise<unknown> = Promise.resolve();
+
+/** Starts by itself. `marks` are read then, and again on every `start`. */
 export function useClubFrames(
   url: string,
   poses: readonly TimedFrame[],
   aspect: number,
   slow: number,
+  marks: ClubMarks,
 ) {
   const [state, setState] = React.useState<ClubFramesState>({
-    status: "idle",
+    status: "capturing",
+    progress: 0,
   });
   const run = React.useRef<AbortController | null>(null);
 
-  // Leaving, or a different clip, stops the capture.
-  React.useEffect(() => () => run.current?.abort(), [url]);
-
-  const start = (marks: ClubMarks) => {
+  const begin = () => {
     run.current?.abort();
     const controller = new AbortController();
     run.current = controller;
     const { signal } = controller;
-    setState({ status: "capturing", progress: 0 });
-    captureSwing(url, marks, poses, aspect, slow, signal, (progress) => {
-      if (!signal.aborted) setState({ status: "capturing", progress });
-    })
+    const capturing = queue.then(() =>
+      signal.aborted
+        ? null
+        : captureSwing(url, marks, poses, aspect, slow, signal, (progress) => {
+            if (!signal.aborted) setState({ status: "capturing", progress });
+          }),
+    );
+    queue = capturing.catch(() => null);
+    capturing
       .then((capture) => {
         if (capture && !signal.aborted) {
           setState({ status: "ready", capture });
@@ -226,6 +261,18 @@ export function useClubFrames(
       .catch(() => {
         if (!signal.aborted) setState({ status: "failed" });
       });
+  };
+
+  // Leaving, or a different clip, stops the capture.
+  const onUrl = React.useEffectEvent(begin);
+  React.useEffect(() => {
+    onUrl();
+    return () => run.current?.abort();
+  }, [url]);
+
+  const start = () => {
+    setState({ status: "capturing", progress: 0 });
+    begin();
   };
 
   const cancel = () => {

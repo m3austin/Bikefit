@@ -32,7 +32,8 @@ Implemented as CSS custom properties in `app/globals.css`, consumed via Tailwind
 | `--line` | `#232D3D` | Borders, dividers |
 | `--accent` | `#3DDC97` | Primary actions, progress, the "start here" marker. A confident green (precision + go) |
 | `--accent-ink` | `#062B1D` | Text on accent |
-| `--warn` | `#E8B34B` | Caution flags, out-of-range confirms |
+| `--warn` | `#E8B34B` | Caution flags, out-of-range confirms; the backswing in the golf club trail |
+| `--trail` | `#C79BFF` | The follow-through in the golf club trail, on dark surfaces only |
 | `--danger` | `#E5645F` | Destructive actions only |
 
 ### 2.2 Colour: light theme

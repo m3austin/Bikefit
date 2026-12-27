@@ -3,6 +3,7 @@ import {
   OBJECT_PATH,
   averageColorAt,
   findCandidates,
+  pathMisfit,
   sameImage,
   tracePath,
   type PathCandidate,
@@ -320,6 +321,46 @@ describe("tracePath against brute force", () => {
     }
     // The random cases must actually reach every branch.
     expect(Math.min(seen.noRival, seen.sure, seen.estimate)).toBeGreaterThan(10);
+  });
+});
+
+describe("pathMisfit", () => {
+  const at = (x: number, motion: number, gray: number): PathCandidate => ({
+    x,
+    y: 0,
+    motion,
+    color: [gray, gray, gray],
+    beyond: 0,
+  });
+  const frames: PathFrame[] = [0, 1, 2, 3].map((i) => ({
+    tMs: i * 33,
+    pivot: null,
+    candidates: [at(10 * i, 10, 0), at(100 + 40 * (i % 2), 5, 200)],
+  }));
+  const along = (n: number) =>
+    frames.map(({ tMs, candidates }, index): PathPoint => ({
+      index,
+      tMs,
+      x: candidates[n]!.x,
+      y: 0,
+      kind: "sure",
+      margin: 2,
+    }));
+
+  it("is near zero for the strongest thing, in its color, going straight", () => {
+    expect(pathMisfit(frames, along(0), [0, 0, 0], 50)).toBeCloseTo(0);
+  });
+
+  it("grows for weak motion, another color and sharp turns", () => {
+    const weak = pathMisfit(frames, along(1), [200, 200, 200], 1e6);
+    expect(weak).toBeCloseTo(Math.log(2));
+    expect(pathMisfit(frames, along(1), [0, 0, 0], 1e6)).toBeGreaterThan(weak);
+    expect(pathMisfit(frames, along(1), [200, 200, 200], 50)).toBeGreaterThan(weak);
+  });
+
+  it("is infinite when nothing on the path was seen moving", () => {
+    const off = along(0).map((p) => ({ ...p, x: p.x + 1 }));
+    expect(pathMisfit(frames, off, [0, 0, 0], 50)).toBe(Infinity);
   });
 });
 
