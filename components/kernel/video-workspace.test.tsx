@@ -66,23 +66,17 @@ describe("VideoWorkspace", () => {
     expect(analyze).toHaveBeenCalledTimes(1);
   });
 
-  it("offers trimming before the marks when a pass fails, after them when it works", async () => {
-    const trimFirst = async (outcome: AnalyzeOutcome) => {
-      const view = show({
-        autoStart: true,
-        analyze: () => outcome,
-        renderControls: () => <p>marks</p>,
-      });
+  it.each<AnalyzeOutcome>([{ ok: true }, { ok: false, reason: "No swing." }])(
+    "keeps trimming directly under the video after a pass ($ok)",
+    async (outcome) => {
+      const view = show({ autoStart: true, analyze: () => outcome });
       await settle();
-      const text = view.container.textContent ?? "";
-      expect(text).toContain("marks");
-      expect(text).toContain("Trim to the movement");
-      view.unmount();
-      return text.indexOf("Trim to the movement") < text.indexOf("marks");
-    };
-    expect(await trimFirst({ ok: false, reason: "No swing found." })).toBe(true);
-    expect(await trimFirst({ ok: true })).toBe(false);
-  });
+      const player = view.container.querySelector("video")!.parentElement!;
+      expect(player.nextElementSibling).toHaveTextContent(
+        "Trim to the movement",
+      );
+    },
+  );
 
   it("reports nothing after it is taken off the page", async () => {
     let release = () => {};

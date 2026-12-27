@@ -585,73 +585,6 @@ export function VideoWorkspace({
   const markers =
     markersOverride ??
     (analysis.status === "done" ? analysis.markers : undefined);
-  // Until there is a result, trimming is the first thing to try, so it sits
-  // right under the video. After one, the marks come first.
-  const trimPanel = (
-    <div className="flex flex-col gap-4">
-      {duration > 0 ? (
-        <div className="flex flex-col gap-2 rounded-md border border-line bg-surface p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm font-medium text-ink">
-              Trim to the movement{" "}
-              <span className="font-normal text-ink-muted">(optional)</span>
-            </p>
-            {trimStartMs > 0 || trimEndMs < duration * 1000 - 1 ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setTrimStartMs(0);
-                  setTrimEndMs(duration * 1000);
-                }}
-              >
-                Reset to full clip
-              </Button>
-            ) : null}
-          </div>
-          <Slider
-            aria-label="Trim the analyzed range"
-            min={0}
-            max={Math.max(duration, 0.01)}
-            step={0.05}
-            minStepsBetweenThumbs={1}
-            value={[trimStartMs / 1000, trimEndMs / 1000]}
-            onValueChange={(values) => {
-              const s = values[0] ?? 0;
-              const e = values[1] ?? duration;
-              const sMs = s * 1000;
-              const eMs = e * 1000;
-              // Preview the handle being dragged (the one that moved most).
-              handleSeek(
-                Math.abs(sMs - trimStartMs) >= Math.abs(eMs - trimEndMs)
-                  ? s
-                  : e,
-              );
-              setTrimStartMs(sMs);
-              setTrimEndMs(eMs);
-            }}
-          />
-          <p className="measurement text-xs text-ink-muted">
-            Analyzing {formatClock(trimStartMs / 1000)} to{" "}
-            {formatClock(trimEndMs / 1000)} (
-            {formatClock(Math.max(0, (trimEndMs - trimStartMs) / 1000))} of
-            movement). Bracket just the movement for the cleanest read.
-          </p>
-        </div>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-3">
-        <Button
-          onClick={startAnalysis}
-          disabled={landmarkerState !== "ready" || duration === 0}
-        >
-          <Activity />
-          {analysis.status === "done" ? "Analyze again" : analyzeLabel}
-        </Button>
-        <p className="text-sm text-ink-muted">{analyzeHelper}</p>
-      </div>
-    </div>
-  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -685,6 +618,20 @@ export function VideoWorkspace({
           >
             Try again
           </Button>
+        </div>
+      ) : null}
+
+      {analysis.status === "failed" ? (
+        <div
+          role="note"
+          aria-label="Analysis did not complete"
+          className="flex gap-3 rounded-md border border-warn/40 bg-warn/10 p-4 text-ink"
+        >
+          <TriangleAlert
+            className="mt-0.5 shrink-0 text-warn"
+            aria-hidden="true"
+          />
+          <p className="text-sm text-ink-muted">{analysis.reason}</p>
         </div>
       ) : null}
 
@@ -728,6 +675,72 @@ export function VideoWorkspace({
         />
       </div>
 
+      {!analyzing ? (
+        <div className="flex flex-col gap-4">
+          {duration > 0 ? (
+            <div className="flex flex-col gap-2 rounded-md border border-line bg-surface p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium text-ink">
+                  Trim to the movement{" "}
+                  <span className="font-normal text-ink-muted">(optional)</span>
+                </p>
+                {trimStartMs > 0 || trimEndMs < duration * 1000 - 1 ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setTrimStartMs(0);
+                      setTrimEndMs(duration * 1000);
+                    }}
+                  >
+                    Reset to full clip
+                  </Button>
+                ) : null}
+              </div>
+              <Slider
+                aria-label="Trim the analyzed range"
+                min={0}
+                max={Math.max(duration, 0.01)}
+                step={0.05}
+                minStepsBetweenThumbs={1}
+                value={[trimStartMs / 1000, trimEndMs / 1000]}
+                onValueChange={(values) => {
+                  const s = values[0] ?? 0;
+                  const e = values[1] ?? duration;
+                  const sMs = s * 1000;
+                  const eMs = e * 1000;
+                  // Preview the handle being dragged (the one that moved most).
+                  handleSeek(
+                    Math.abs(sMs - trimStartMs) >= Math.abs(eMs - trimEndMs)
+                      ? s
+                      : e,
+                  );
+                  setTrimStartMs(sMs);
+                  setTrimEndMs(eMs);
+                }}
+              />
+              <p className="measurement text-xs text-ink-muted">
+                Analyzing {formatClock(trimStartMs / 1000)} to{" "}
+                {formatClock(trimEndMs / 1000)} (
+                {formatClock(Math.max(0, (trimEndMs - trimStartMs) / 1000))} of
+                movement). Bracket just the movement for the cleanest read.
+              </p>
+            </div>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              onClick={startAnalysis}
+              disabled={landmarkerState !== "ready" || duration === 0}
+            >
+              <Activity />
+              {analysis.status === "done" ? "Analyze again" : analyzeLabel}
+            </Button>
+            <p className="text-sm text-ink-muted">{analyzeHelper}</p>
+          </div>
+        </div>
+      ) : null}
+
       {videoUnplayable ? (
         <div
           role="note"
@@ -751,22 +764,6 @@ export function VideoWorkspace({
           </div>
         </div>
       ) : null}
-
-      {analysis.status === "failed" ? (
-        <div
-          role="note"
-          aria-label="Analysis did not complete"
-          className="flex gap-3 rounded-md border border-warn/40 bg-warn/10 p-4 text-ink"
-        >
-          <TriangleAlert
-            className="mt-0.5 shrink-0 text-warn"
-            aria-hidden="true"
-          />
-          <p className="text-sm text-ink-muted">{analysis.reason}</p>
-        </div>
-      ) : null}
-
-      {!analyzing && analysis.status !== "done" ? trimPanel : null}
 
       {analyzing ? (
         <div className="flex flex-col items-center gap-4 rounded-md border border-line bg-surface p-6">
@@ -823,8 +820,6 @@ export function VideoWorkspace({
           hold={hold}
         />
       ) : null}
-
-      {analysis.status === "done" ? trimPanel : null}
 
       <div className="flex flex-wrap items-center gap-4 text-sm text-ink-muted">
         {landmarkerState === "loading" ? (

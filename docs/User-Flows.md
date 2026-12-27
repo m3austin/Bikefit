@@ -353,9 +353,8 @@ flowchart TD
 
 - On an untrimmed clip, the fastest hand movements are tried in turn until one
   has a whole swing around it. If none does, the message suggests trimming.
-- Until there is a result, the trim control sits right under the video, above the
-  play controls, and any failure message sits above it. After a result, the marks
-  come first and trimming follows them. Every sport shares this layout.
+- The trim control always sits directly under the video, above the play controls.
+  A failure message goes above the video. Every sport shares this layout.
 - Key moment pictures are zoomed to the golfer, with one crop for the whole set.
 - Scores always stay visible. A failed check withholds the tip, never the numbers.
 - Moving a mark, analyzing the same clip again or adding the other view updates
