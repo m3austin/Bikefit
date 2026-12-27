@@ -46,9 +46,10 @@ import {
 import { cn } from "@/lib/utils";
 
 /*
- * "Trace my club": tap the club head in three frames, and at the finish, and
- * see where it went, over the video and as a plain drawing beside it. Playing
- * it draws the line behind the club head as it goes.
+ * Where the club head went, over the video and as a plain drawing beside it.
+ * The app finds the club head itself; when it can't, the golfer taps it in
+ * three frames, and at the finish. Playing it draws the line behind the club
+ * head as it goes.
  */
 
 const STEPS = ["takeaway", "top", "impact"] as const;
@@ -72,19 +73,20 @@ const clamp = (v: number, max: number) => Math.min(max, Math.max(0, v));
 type Label = { text: string; at: Point2; below?: boolean };
 const labelY = ({ at, below }: Label, u: number, height: number) =>
   below ? Math.min(height - 4 * u, at.y + 18 * u) : Math.max(11 * u, at.y - 8 * u);
-type Removal = { name: string; taps: PathTap[] };
+type Removal = { name: string; taps: PathTap[]; auto: boolean };
 
 /** Undo puts taps back without touching any placed since. */
 const restoreTaps = (current: PathTap[], taps: readonly PathTap[]) => [
   ...current,
   ...taps.filter((t) => !current.some((c) => c.index === t.index)),
 ];
-/** The parts of the swing differ in width too, not only in color. */
+/** The parts of the swing differ in width too, not only in color. None of them
+ * is the gray of the body or the white of the club, so the trail stands out. */
 const LINE_WIDTH = { back: 1.75, down: 3.5, through: 2.5 };
 const LINE_STROKE = {
-  back: "stroke-ink-muted",
+  back: "stroke-warn",
   down: "stroke-accent",
-  through: "stroke-ink",
+  through: "stroke-trail",
 };
 
 /** The box both pictures share; capped in height so a phone can still scroll. */
@@ -146,8 +148,9 @@ function ClubPhoto({
     if (!canvas || !ctx) return;
     ctx.putImageData(frame.image, 0, 0);
     const style = getComputedStyle(canvas);
-    const muted = style.getPropertyValue("--ink-muted");
+    const back = style.getPropertyValue("--warn");
     const accent = style.getPropertyValue("--accent");
+    const through = style.getPropertyValue("--trail");
     const ink = style.getPropertyValue("--ink");
     const u = Math.max(width, height) / 320;
     ctx.lineCap = "round";
@@ -164,7 +167,7 @@ function ClubPhoto({
       ctx.setLineDash(run.solid ? [] : [4 * u, 5 * u]);
       const lineWidth = LINE_WIDTH[run.phase] * u;
       stroke(run, HALO, lineWidth + 2.5 * u);
-      stroke(run, { back: muted, down: accent, through: ink }[run.phase], lineWidth);
+      stroke(run, { back, down: accent, through }[run.phase], lineWidth);
     }
     ctx.setLineDash([]);
 
@@ -337,7 +340,8 @@ function ClubPhoto({
   );
 }
 
-/** The path and a faint stick figure on a plain surface. */
+/** The body as a faint stick figure, the club from the hands to its head, and
+ * the trail the club head leaves. */
 function ClubSketch({
   capture,
   frame,
@@ -354,49 +358,63 @@ function ClubSketch({
   const { width, height } = capture;
   const u = Math.max(width, height) / 320;
   return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      role="img"
-      aria-label={`Drawing of your club path, with your body at ${seconds(frame.tMs)}`}
-      className="mx-auto block rounded-md border border-line bg-surface"
-      style={boxStyle(capture)}
-    >
-      <g className="stroke-ink-muted opacity-35" strokeWidth={2 * u}>
-        {POSE_CONNECTIONS.map(([a, b]) => {
-          const p = frame.pose[a];
-          const q = frame.pose[b];
-          return p && q ? (
-            <line key={`${a}-${b}`} x1={p.x} y1={p.y} x2={q.x} y2={q.y} />
-          ) : null;
-        })}
-      </g>
-      {runs.map((run) => (
-        <polyline
-          key={run.points[0]!.index}
-          points={run.points.map((p) => `${p.x},${p.y}`).join(" ")}
-          fill="none"
-          className={LINE_STROKE[run.phase]}
-          strokeWidth={LINE_WIDTH[run.phase] * u}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeDasharray={run.solid ? undefined : `${4 * u} ${5 * u}`}
-        />
-      ))}
-      {labels.map((label) => (
-        <text
-          key={label.text}
-          x={clamp(label.at.x + 6 * u, width - 40 * u)}
-          y={labelY(label, u, height)}
-          fontSize={11 * u}
-          strokeWidth={3 * u}
-          paintOrder="stroke"
-          className="fill-ink stroke-surface font-semibold"
-        >
-          {label.text}
-        </text>
-      ))}
-      {dot ? <circle cx={dot.x} cy={dot.y} r={4 * u} className="fill-ink" /> : null}
-    </svg>
+    // Dark in both themes, like the photo beside it, so the trail colors match.
+    <div className="dark mx-auto" style={boxStyle(capture)}>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={`Drawing of your club path, with your body at ${seconds(frame.tMs)}`}
+        className="sport-golf block h-auto w-full rounded-md border border-line bg-surface"
+      >
+        <g className="stroke-ink-muted opacity-35" strokeWidth={2 * u}>
+          {POSE_CONNECTIONS.map(([a, b]) => {
+            const p = frame.pose[a];
+            const q = frame.pose[b];
+            return p && q ? (
+              <line key={`${a}-${b}`} x1={p.x} y1={p.y} x2={q.x} y2={q.y} />
+            ) : null;
+          })}
+        </g>
+        {runs.map((run) => (
+          <polyline
+            key={run.points[0]!.index}
+            points={run.points.map((p) => `${p.x},${p.y}`).join(" ")}
+            fill="none"
+            className={LINE_STROKE[run.phase]}
+            strokeWidth={LINE_WIDTH[run.phase] * u}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeDasharray={run.solid ? undefined : `${4 * u} ${5 * u}`}
+          />
+        ))}
+        {labels.map((label) => (
+          <text
+            key={label.text}
+            x={clamp(label.at.x + 6 * u, width - 40 * u)}
+            y={labelY(label, u, height)}
+            fontSize={11 * u}
+            strokeWidth={3 * u}
+            paintOrder="stroke"
+            className="fill-ink stroke-surface font-semibold"
+          >
+            {label.text}
+          </text>
+        ))}
+        {dot && frame.pivot ? (
+          <line
+            data-part="club"
+            x1={frame.pivot.x}
+            y1={frame.pivot.y}
+            x2={dot.x}
+            y2={dot.y}
+            className="stroke-ink"
+            strokeWidth={2.5 * u}
+            strokeLinecap="round"
+          />
+        ) : null}
+        {dot ? <circle cx={dot.x} cy={dot.y} r={5 * u} className="fill-ink" /> : null}
+      </svg>
+    </div>
   );
 }
 
@@ -477,6 +495,7 @@ function ClubTracer({
   marks,
   setMark,
   readAgain,
+  takeFocus,
 }: {
   capture: ClubCapture;
   downTheLine: boolean;
@@ -484,9 +503,14 @@ function ClubTracer({
   marks: ClubMarks;
   setMark: SwingViewResult["setMark"];
   readAgain: () => void;
+  /** The golfer pressed something to get here, and it is gone now. */
+  takeFocus: boolean;
 }) {
-  const { frames, bodyScale } = capture;
-  const [taps, setTaps] = React.useState<PathTap[]>([]);
+  const { frames, bodyScale, found } = capture;
+  /** Whether the path rests on points the app found itself. */
+  const [auto, setAuto] = React.useState(found !== null);
+  const [taps, setTaps] = React.useState<PathTap[]>(found ?? []);
+  const drawn = auto || taps.length >= STEPS.length;
   const [index, setIndex] = React.useState<number | null>(null);
   const [cross, setCross] = React.useState<Point2 | null>(null);
   const [message, setMessage] = React.useState("");
@@ -503,20 +527,21 @@ function ClubTracer({
   // The pressed button is gone, so focus would fall to the page. This also
   // reads the prompt out when the frames are ready.
   React.useEffect(() => {
+    if (focusLost === 0 && !takeFocus) return;
     const id = requestAnimationFrame(() => {
       if (document.activeElement === document.body) {
         promptRef.current?.focus({ preventScroll: true });
       }
     });
     return () => cancelAnimationFrame(id);
-  }, [focusLost]);
+  }, [focusLost, takeFocus]);
 
   const markAt = STEPS.map((id) => frameAt(frames, marks[id]));
   const current = index ?? markAt[0]!;
   const frame = frames[current]!;
   const path = React.useMemo(
-    () => (taps.length >= 3 ? traceClub(frames, taps, bodyScale, slow) : []),
-    [frames, taps, bodyScale, slow],
+    () => (drawn ? traceClub(frames, taps, bodyScale, slow) : []),
+    [frames, taps, drawn, bodyScale, slow],
   );
   // The whole path, not only what is drawn: when the impact mark is early, the
   // return comes after the last tap. Only just past impact, though: after the
@@ -625,8 +650,8 @@ function ClubTracer({
     [downTheLine, points, frames, takeawayAt, impactAt, bodyScale],
   );
 
-  const step = STEPS[taps.length];
-  const askFinish = !step && !finished && finishAt !== null;
+  const step = drawn ? undefined : STEPS[taps.length];
+  const askFinish = !auto && !step && !finished && finishAt !== null;
   const stepCount = STEPS.length + (finishAt === null ? 0 : 1);
 
   const { confirm, dialog } = useConfirmDelete<Removal>({
@@ -635,10 +660,16 @@ function ClubTracer({
       const left = taps.filter((t) => !r.taps.includes(t));
       setTaps(left);
       setCross(null);
-      if (left.length === 0) setIndex(null);
+      if (left.length === 0) {
+        setAuto(false);
+        setIndex(null);
+      }
       setFocusLost((n) => n + 1);
     },
-    restore: (r) => setTaps((now) => restoreTaps(now, r.taps)),
+    restore: (r) => {
+      setAuto(r.auto);
+      setTaps((now) => restoreTaps(now, r.taps));
+    },
     noun: "it",
   });
 
@@ -671,7 +702,7 @@ function ClubTracer({
     const others = taps.filter((t) => t.index !== current);
     const next = [...others, { index: current, x: at.x, y: at.y, color }];
     setTaps(next);
-    if (taps.length >= 3) {
+    if (drawn) {
       // A stray touch on the picture is easy, so a correction can be undone.
       toast({
         title: `${tapHere ? "Moved" : "Added"} the point at ${seconds(frame.tMs)}`,
@@ -686,9 +717,9 @@ function ClubTracer({
         durationMs: 10000,
       });
     }
-    const upNext = STEPS[next.length];
+    const upNext = drawn ? undefined : STEPS[next.length];
     // The third tap draws the path, and the finish is where it can go on to.
-    const onToFinish = taps.length < 3 && next.length === 3 && finishAt !== null;
+    const onToFinish = !drawn && next.length === 3 && finishAt !== null;
     // The mark can be a frame or two off, and there the club is far from the
     // ball, so offer the frame where it passes the first tap.
     const strike =
@@ -725,8 +756,16 @@ function ClubTracer({
             ? `Tap the club head. ${taps.length + 1} of ${stepCount}: ${step}`
             : askFinish
               ? `Tap the club head. ${stepCount} of ${stepCount}: finish`
-              : "Tap the club head in any frame to correct the path."}
+              : auto
+                ? "We found your club head. If the line leaves it, tap the club head in that frame."
+                : "Tap the club head in any frame to correct the path."}
         </p>
+        {step && !found ? (
+          <p className="text-sm leading-relaxed text-ink">
+            We couldn&apos;t tell your club head apart in this clip, so show us
+            where it is and we&apos;ll follow it from there.
+          </p>
+        ) : null}
         <p id={hintId} className="text-xs leading-relaxed text-ink-muted">
           {step === "impact"
             ? "Step to where the club meets the ball, then tap the club itself, not its shadow. "
@@ -749,7 +788,7 @@ function ClubTracer({
         >
           <p className="text-sm leading-relaxed text-ink">
             Your marks have moved outside the frames read for this trace. Read
-            them again to cover the whole swing. This clears the points you
+            them again to cover the whole swing. This clears any points you
             placed.
           </p>
           <Button type="button" variant="outline" onClick={readAgain}>
@@ -905,7 +944,11 @@ function ClubTracer({
       {wayDown ? <WayDownReading wayDown={wayDown} onShow={goTo} /> : null}
 
       <div className="flex flex-wrap gap-2">
-        {tapHere && taps.length > 3 && !playing ? (
+        {tapHere &&
+        !playing &&
+        (auto
+          ? !found?.some((t) => t.index === current)
+          : taps.length > STEPS.length) ? (
           <Button
             type="button"
             variant="ghost"
@@ -913,6 +956,7 @@ function ClubTracer({
               confirm({
                 name: `the point at ${seconds(frame.tMs)}`,
                 taps: [tapHere],
+                auto,
               })
             }
           >
@@ -925,7 +969,7 @@ function ClubTracer({
             type="button"
             variant="ghost"
             onClick={() =>
-              confirm({ name: "your club trace", taps })
+              confirm({ name: "your club trace", taps, auto })
             }
           >
             <RotateCcw />
@@ -938,22 +982,24 @@ function ClubTracer({
 
       {points.length > 0 ? (
         <div className="flex flex-col gap-1">
-          <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-muted">
-            <span className="flex items-center gap-2">
-              <span aria-hidden="true" className="h-0.5 w-6 rounded-full bg-ink-muted" />
-              Backswing
-            </span>
-            <span className="flex items-center gap-2">
-              <span aria-hidden="true" className="h-1 w-6 rounded-full bg-accent" />
-              Downswing
-            </span>
-            {finished ? (
+          <div className="dark self-start">
+            <p className="sport-golf flex flex-wrap items-center gap-x-4 gap-y-1 rounded-sm bg-surface px-3 py-2 text-xs text-ink">
               <span className="flex items-center gap-2">
-                <span aria-hidden="true" className="h-0.5 w-6 rounded-full bg-ink" />
-                Follow-through
+                <span aria-hidden="true" className="h-0.5 w-6 rounded-full bg-warn" />
+                Backswing
               </span>
-            ) : null}
-          </p>
+              <span className="flex items-center gap-2">
+                <span aria-hidden="true" className="h-1 w-6 rounded-full bg-accent" />
+                Downswing
+              </span>
+              {finished ? (
+                <span className="flex items-center gap-2">
+                  <span aria-hidden="true" className="h-0.5 w-6 rounded-full bg-trail" />
+                  Follow-through
+                </span>
+              ) : null}
+            </p>
+          </div>
           <p className="text-sm text-ink-muted">
             Solid means fairly sure, dashed is a guess. Check it against the
             picture.
@@ -971,18 +1017,24 @@ export function ClubPathPanel({
   name: string;
   result: SwingViewResult;
 }) {
-  const { state, start, cancel } = useClubFrames(
-    result.url,
-    result.frames,
-    result.aspect,
-    result.slow,
-  );
-  const titleId = React.useId();
   const p = result.report.phases;
   const marks = {
     takeaway: p.takeawayTMs,
     top: p.topTMs,
     impact: p.impactTMs,
+  };
+  const { state, start, cancel } = useClubFrames(
+    result.url,
+    result.frames,
+    result.aspect,
+    result.slow,
+    marks,
+  );
+  const [asked, setAsked] = React.useState(false);
+  const titleId = React.useId();
+  const restart = () => {
+    setAsked(true);
+    start();
   };
   const progress =
     state.status === "capturing" ? Math.round(state.progress * 100) : 0;
@@ -995,7 +1047,7 @@ export function ClubPathPanel({
       <div className="flex flex-col gap-1">
         <p className="text-xs uppercase tracking-wide text-ink-muted">{name}</p>
         <h3 id={titleId} className="text-sm font-medium text-ink">
-          See your club&apos;s path
+          Your club&apos;s path
         </h3>
         <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
           This is where the club head was on screen. One camera can&apos;t
@@ -1006,18 +1058,22 @@ export function ClubPathPanel({
       {state.status === "idle" ? (
         <>
           <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
-            Tap the club head in a few frames and the app draws where it went,
-            from takeaway to finish. Then play it and watch the line follow the
-            club. Your video stays on this device.
+            You stopped this before your club was found.
           </p>
-          <Button type="button" className="self-start" onClick={() => start(marks)}>
-            Trace my club
+          <Button
+            type="button"
+            variant="outline"
+            className="self-start"
+            onClick={restart}
+          >
+            Find my club
           </Button>
         </>
       ) : null}
 
       {state.status === "capturing" ? (
         <div className="flex flex-col items-start gap-3">
+          <p className="text-sm text-ink">Following your club through the swing.</p>
           <div
             role="progressbar"
             aria-label="Reading your swing frames"
@@ -1043,7 +1099,7 @@ export function ClubPathPanel({
           <p role="alert" className="text-sm text-ink">
             We couldn&apos;t read the frames for this swing.
           </p>
-          <Button type="button" variant="outline" onClick={() => start(marks)}>
+          <Button type="button" variant="outline" onClick={restart}>
             Try again
           </Button>
         </div>
@@ -1056,7 +1112,8 @@ export function ClubPathPanel({
           slow={result.slow}
           marks={marks}
           setMark={result.setMark}
-          readAgain={() => start(marks)}
+          readAgain={restart}
+          takeFocus={asked}
         />
       ) : null}
     </section>

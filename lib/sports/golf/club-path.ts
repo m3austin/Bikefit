@@ -10,7 +10,9 @@
 import type { Point2 } from "@/lib/kernel/geometry";
 import { landmarkPoint } from "@/lib/kernel/keyframes";
 import {
+  pathMisfit,
   tracePath,
+  type PathCandidate,
   type PathFrame,
   type PathPoint,
   type PathTap,
@@ -76,6 +78,28 @@ export const CLUB_PATH = {
   /** PLACEHOLDER: how far, in torso lengths, the club head must start from the
    * hips to say which side the ball is on. */
   ballSideMin: 0.3,
+  /** PLACEHOLDER: moving things this near a foot, in torso lengths, are the
+   * shoe. In the one real clip the club head stays over 0.8 away. */
+  footRadius: 0.25,
+  /** PLACEHOLDER: where to look for the club head without a tap. Time before
+   * and after the takeaway mark; distance from the hands and drop below them in
+   * torso lengths; and motion as a share of the strongest in the frame. */
+  findBeforeMs: 100,
+  findAfterMs: 170,
+  findReach: [1.2, 3.2],
+  findBelow: 1,
+  findMotion: 0.5,
+  /** PLACEHOLDER: starting spots nearer than this are the same one, and the
+   * most different ones tried. */
+  findApart: 0.15,
+  findTries: 12,
+  /** PLACEHOLDER: least rise of a believable swing in torso lengths, the most
+   * a club head covers in torso lengths a second (more is a jump from one thing
+   * to another), and how much better the best start must fit than one that
+   * follows something else. */
+  findRise: 2,
+  findSpeed: 160,
+  findLead: 0.25,
 } as const;
 
 export type ClubWindow = { fromMs: number; toMs: number };
@@ -158,6 +182,165 @@ export function strikeFrame(
     }
   });
   return best;
+}
+
+/** A spot the club head may have started from. */
+export type ClubStart = PathTap & { share: number };
+
+/** Low, club-length away from the hands and moving at the takeaway: the club
+ * head moves before the body does. Strongest first, one per spot. */
+export function clubStarts(
+  frames: readonly PathFrame[],
+  takeawayMs: number,
+  bodyScale: number,
+  slow: number,
+): ClubStart[] {
+  const { findBeforeMs, findAfterMs, findReach, findBelow } = CLUB_PATH;
+  const found: ClubStart[] = [];
+  frames.forEach(({ tMs, pivot, candidates }, index) => {
+    if (
+      !pivot ||
+      tMs < takeawayMs - findBeforeMs * slow ||
+      tMs > takeawayMs + findAfterMs * slow
+    ) {
+      return;
+    }
+    const strongest = Math.max(...candidates.map((c) => c.motion));
+    for (const { x, y, motion, color } of candidates) {
+      const reach = Math.hypot(x - pivot.x, y - pivot.y) / bodyScale;
+      const share = motion / strongest;
+      if (
+        share >= CLUB_PATH.findMotion &&
+        reach >= findReach[0] &&
+        reach <= findReach[1] &&
+        y >= pivot.y + findBelow * bodyScale
+      ) {
+        found.push({ index, x, y, color, share });
+      }
+    }
+  });
+  const apart = CLUB_PATH.findApart * bodyScale;
+  const kept: ClubStart[] = [];
+  for (const s of found.sort((a, b) => b.share - a.share)) {
+    if (kept.length === CLUB_PATH.findTries) break;
+    if (kept.every((k) => Math.hypot(k.x - s.x, k.y - s.y) > apart)) kept.push(s);
+  }
+  return kept;
+}
+
+/** The two taps a start stands for, the path they give, and how badly the swing
+ * between them fits. */
+export type ClubTry = {
+  taps: [PathTap, PathTap];
+  path: PathPoint[];
+  misfit: number;
+};
+
+/** Whether a path moves faster than any club head. */
+function jumps(
+  path: readonly PathPoint[],
+  bodyScale: number,
+  slow: number,
+): boolean {
+  return path.some((p, i) => {
+    const q = path[i - 1];
+    return (
+      q !== undefined &&
+      Math.hypot(p.x - q.x, p.y - q.y) / bodyScale >
+        (CLUB_PATH.findSpeed * (p.tMs - q.tMs)) / slow / 1000
+    );
+  });
+}
+
+/** Traces from a start back to it at the strike. Null when nothing comes back,
+ * or what is traced never rises like a swing or jumps about. */
+export function tryStart(
+  frames: readonly PathFrame[],
+  start: ClubStart,
+  impactMs: number,
+  bodyScale: number,
+  slow: number,
+): ClubTry | null {
+  const index = strikeFrame(frames, start, impactMs, bodyScale, slow);
+  if (index === null || index <= start.index) return null;
+  const near = CLUB_PATH.returnRadius * bodyScale;
+  const hit = frames[index]!.candidates
+    .filter((c) => Math.hypot(c.x - start.x, c.y - start.y) <= near)
+    .reduce((a, b) => (b.motion > a.motion ? b : a));
+  const { x, y, color } = start;
+  const taps: [PathTap, PathTap] = [
+    { index: start.index, x, y, color },
+    // Blurred at the strike, so it is still looked for by its color at rest.
+    { index, x: hit.x, y: hit.y, color },
+  ];
+  const path = traceClub(frames, taps, bodyScale, slow);
+  const swing = path.slice(start.index, index + 1);
+  const rise = y - Math.min(...swing.map((p) => p.y));
+  if (rise < CLUB_PATH.findRise * bodyScale) return null;
+  if (jumps(swing, bodyScale, slow)) return null;
+  const inLife = swing.map((p) => ({ ...p, tMs: p.tMs / slow }));
+  return { taps, path, misfit: pathMisfit(frames, inLife, color, bodyScale) };
+}
+
+/** The best try, or null when one that follows something else fits nearly as
+ * well: a confident line behind the wrong thing is worse than asking. */
+export function pickTry(
+  tries: readonly ClubTry[],
+  bodyScale: number,
+): ClubTry | null {
+  const best = tries.reduce<ClubTry | null>(
+    (a, b) => (!a || b.misfit < a.misfit ? b : a),
+    null,
+  );
+  if (!best) return null;
+  /** Whether a try starts on the path another one follows. */
+  const on = ({ path }: ClubTry, { taps: [s] }: ClubTry) => {
+    const p = path[s.index]!;
+    return Math.hypot(s.x - p.x, s.y - p.y) <= CLUB_PATH.returnRadius * bodyScale;
+  };
+  const rival = tries.some(
+    (t) =>
+      t.misfit < best.misfit + CLUB_PATH.findLead && !on(best, t) && !on(t, best),
+  );
+  return rival ? null : best;
+}
+
+/** The points a found path is drawn from: where it starts, the strike, and the
+ * finish when the club could be followed that far. */
+export function foundTaps(
+  frames: ReadonlyArray<{ tMs: number; fromMs: number }>,
+  { taps: [start, strike], path }: ClubTry,
+  takeawayMs: number,
+  bodyScale: number,
+  slow: number,
+): PathTap[] {
+  const asTap = ({ index, x, y }: PathPoint): PathTap => ({
+    index,
+    x,
+    y,
+    color: start.color,
+  });
+  // The line starts at the takeaway mark when the club head is known there, or
+  // was found a little later and had not gone anywhere yet.
+  const mark = path[frameAt(frames, takeawayMs)]!;
+  const fromMark =
+    mark.kind === "sure" ||
+    (mark.index < start.index &&
+      Math.hypot(mark.x - start.x, mark.y - start.y) <=
+        CLUB_PATH.returnRadius * bodyScale);
+  const strikeMs = frames[strike.index]!.tMs;
+  const until = finishFrame(frames, strikeMs, slow) ?? strike.index;
+  const finish = path
+    .slice(strike.index, until + 1)
+    .filter((p) => p.kind === "sure" && isFollowThrough(p.tMs, strikeMs, slow))
+    .at(-1);
+  const followed =
+    finish && !jumps(path.slice(strike.index, finish.index + 1), bodyScale, slow);
+  return [
+    fromMark ? asTap(mark) : start,
+    strike,
+    ...(followed ? [asTap(finish)] : []),
+  ];
 }
 
 /** Far enough past impact to be the follow-through, not the strike. */
@@ -293,6 +476,31 @@ export function pivotOf(pose: ReadonlyArray<Point2 | null>): Point2 | null {
   const r = pose[LANDMARK.RIGHT_WRIST] ?? null;
   if (l && r) return { x: (l.x + r.x) / 2, y: (l.y + r.y) / 2 };
   return l ?? r;
+}
+
+const FEET = [
+  LANDMARK.LEFT_ANKLE,
+  LANDMARK.RIGHT_ANKLE,
+  LANDMARK.LEFT_HEEL,
+  LANDMARK.RIGHT_HEEL,
+  LANDMARK.LEFT_FOOT_INDEX,
+  LANDMARK.RIGHT_FOOT_INDEX,
+];
+
+/** The moving things that are not on a foot: shoes move at impact too, and the
+ * trace would take a detour through them. */
+export function offFeet(
+  candidates: readonly PathCandidate[],
+  pose: ReadonlyArray<Point2 | null>,
+  bodyScale: number,
+): PathCandidate[] {
+  const near = CLUB_PATH.footRadius * bodyScale;
+  return candidates.filter((c) =>
+    FEET.every((i) => {
+      const foot = pose[i];
+      return !foot || Math.hypot(c.x - foot.x, c.y - foot.y) > near;
+    }),
+  );
 }
 
 export type PathRun = {

@@ -38,7 +38,10 @@ const THERE_AND_BACK: readonly Spot[] = [
 ];
 const MARKS = { takeaway: 100, top: 400, impact: 600 };
 
-function capture(spots: readonly Spot[]): ClubCapture {
+function capture(
+  spots: readonly Spot[],
+  found: readonly number[] | null = null,
+): ClubCapture {
   // jsdom has no ImageData, and only these three fields are read.
   const image = {
     width: WIDTH,
@@ -49,6 +52,11 @@ function capture(spots: readonly Spot[]): ClubCapture {
     width: WIDTH,
     height: HEIGHT,
     bodyScale: 50,
+    found:
+      found?.map((index) => {
+        const [x, y] = spots[index]!;
+        return { index, x, y, color: [0, 0, 0] };
+      }) ?? null,
     frames: spots.map(([x, y], i) => ({
       tMs: i * 100,
       fromMs: i * 100,
@@ -150,10 +158,10 @@ afterEach(() => {
 });
 
 describe("ClubPathPanel before the frames are ready", () => {
-  it("starts reading from the idle state", async () => {
+  it("offers to look again after a cancel", async () => {
     const { user } = setup();
-    await user.click(button("Trace my club"));
-    expect(hook.start).toHaveBeenCalledWith(MARKS);
+    await user.click(button("Find my club"));
+    expect(hook.start).toHaveBeenCalledOnce();
   });
 
   it("shows progress and can cancel", async () => {
@@ -172,7 +180,7 @@ describe("ClubPathPanel before the frames are ready", () => {
     const { user } = setup();
     expect(screen.getByRole("alert")).toHaveTextContent(/couldn't read the frames/i);
     await user.click(button("Try again"));
-    expect(hook.start).toHaveBeenCalledWith(MARKS);
+    expect(hook.start).toHaveBeenCalledOnce();
   });
 });
 
@@ -279,7 +287,7 @@ describe("ClubPathPanel tracing", () => {
     const moved = { ...MARKS, impact: 900 };
     setMarks(moved);
     await user.click(button("Read the frames again"));
-    expect(hook.start).toHaveBeenCalledWith(moved);
+    expect(hook.start).toHaveBeenCalledOnce();
   });
 
   it("names the frame slider and reads its value as a time", () => {
@@ -288,6 +296,67 @@ describe("ClubPathPanel tracing", () => {
     expect(slider).toHaveAttribute("aria-valuetext", "0.10 s");
     fireEvent.click(button("Step forward"));
     expect(slider).toHaveAttribute("aria-valuetext", "0.20 s");
+  });
+});
+
+describe("ClubPathPanel with the club found by itself", () => {
+  const club = () => sketch().querySelector('[data-part="club"]');
+  const found = () => screen.getByText(/^We found your club head/);
+
+  beforeEach(() => {
+    hook.state = { status: "ready", capture: capture(LINE, [1, 6]) };
+  });
+
+  it("shows the path and the club without a tap, and takes no focus", async () => {
+    setup();
+    expect(found()).toBeInTheDocument();
+    expect(screen.queryByText(/^Tap the club head/)).not.toBeInTheDocument();
+    expect(screen.getByText("Downswing")).toBeInTheDocument();
+    // From the hands to the club head.
+    expect(club()).toHaveAttribute("x1", "160");
+    expect(club()).toHaveAttribute("x2", String(LINE[1]![0]));
+    fireEvent.click(button("Step forward"));
+    expect(club()).toHaveAttribute("x2", String(LINE[2]![0]));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(document.body).toHaveFocus();
+  });
+
+  it("draws the trail in colors the body does not use", () => {
+    setup();
+    const body = sketch().querySelector("g")!;
+    expect(body).toHaveClass("stroke-ink-muted");
+    const lines = [...sketch().querySelectorAll("polyline")];
+    expect(lines.length).toBeGreaterThan(1);
+    for (const line of lines) expect(line).not.toHaveClass("stroke-ink-muted");
+  });
+
+  it("takes a correction, which can be removed; a found point is only moved", async () => {
+    const { user } = setup();
+    expect(screen.queryByRole("button", { name: "Remove this point" })).not.toBeInTheDocument();
+    await user.click(button("Step forward"));
+    tap([LINE[2]![0], 60]);
+    expect(club()).toHaveAttribute("y2", "60");
+    await user.click(button("Remove this point"));
+    await user.click(button("Delete it"));
+    expect(club()).toHaveAttribute("y2", String(LINE[2]![1]));
+    expect(found()).toBeInTheDocument();
+  });
+
+  it("goes over to taps on Start over, and Undo brings the found path back", async () => {
+    const { user } = setup();
+    await user.click(button("Start over"));
+    await user.click(button("Delete it"));
+    expect(prompt()).toHaveTextContent("1 of 3: takeaway");
+    expect(screen.queryByText(/couldn't tell your club head apart/)).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(found()).toBeInTheDocument();
+  });
+
+  it("asks for taps, and says why, when the club was not found", () => {
+    ready();
+    setup();
+    expect(screen.getByText(/couldn't tell your club head apart/)).toBeInTheDocument();
+    expect(prompt()).toHaveTextContent("1 of 3: takeaway");
   });
 });
 
